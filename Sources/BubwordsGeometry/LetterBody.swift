@@ -118,15 +118,31 @@ private let bottomSnapMM = 0.01
 // MARK: - Тело уровневого множества
 
 /// Тело буквы как изо-поверхность знаковой функции расстояния.
+///
+/// Форма — «надутая» подушка: у края буквы тело тонкое, к середине самой
+/// толстой части оно поднимается до полной высоты. Плоской верхней площадки
+/// нет: поверхность идёт дугой от края к вершине.
 private func levelSetBody(
     outline: GlyphOutline,
     shape: LetterShape,
     edgeLengthMM: Double = 0.5
 ) throws -> Manifold<Vec3> {
-    let distance = ContourDistance(contours: outline.contours)
     let thickness = shape.thicknessMM
-    let radius = shape.roundnessMM
     let expansion = shape.strokeExpansionMM
+
+    // Радиус купола — половина ширины самой толстой части буквы. Он же
+    // определяет, где заканчивается подъём и начинается вершина.
+    let profile = domeProfile(outline: outline, shape: shape)
+    let radius = profile.radiusMM
+
+    // Быстрое расстояние должно быть точным до радиуса купола: иначе профиль
+    // обрезается и на самой толстой части буквы появляется плоская площадка.
+    let cell = max(16.0, radius + 6.0)
+    let distance = ContourDistance(
+        contours: outline.contours,
+        cell: cell,
+        maxDistance: min(radius + 1.0, cell)
+    )
 
     // Тело не должно касаться границ сетки: запас 1,5 мм по XY и по 1 мм по Z.
     // Расширение штриха добавляется к габаритам контура.
@@ -151,21 +167,90 @@ private func levelSetBody(
         // контура добавляется `expansion`, поэтому тело становится массивнее,
         // а профиль верха отсчитывается уже от новой границы.
         let d = distance.distance(point.x, point.y) + expansion
-        let cap = topHeight(d: max(d, 0), radius: radius, thickness: thickness)
+        let cap = profile.height(distance: d)
         return min(d, min(point.z, cap - point.z))
     }
 }
 
-/// Высота верхней поверхности буквы в точке, отстоящей от контура на `d` (внутрь).
+/// Профиль верха буквы: купол вместо плоской площадки.
 ///
-/// Профиль — четверть окружности радиуса `R`: от стенки (d = 0, z = H − R)
-/// до верхней площадки (d = R, z = H).
-@inline(__always)
-func topHeight(d: Double, radius R: Double, thickness H: Double) -> Double {
-    if d >= R { return H }
-    let t = R - max(d, 0)
-    let squared = max(0, R * R - t * t)
-    return H - R + squared.squareRoot()
+/// Высота поверхности в точке зависит от расстояния до края буквы: у самого
+/// края она равна высоте стенки, а в середине самой толстой части буквы —
+/// полной высоте. Переход плавный, без прямых участков.
+///
+/// - Parameters:
+///   - radiusMM: половина ширины самой толстой части буквы, мм;
+///   - heightMM: полная высота буквы, мм;
+///   - fullness: полнота купола: 1 — острая «палатка», 2 — круглая дуга,
+///     больше — ещё полнее.
+struct DomeProfile {
+    /// Радиус купола, мм.
+    let radiusMM: Double
+    /// Полная высота буквы, мм.
+    let heightMM: Double
+    /// Полнота купола.
+    let fullness: Double
+
+    /// Доля высоты, занятая вертикальной стенкой у края буквы.
+    ///
+    /// Стенка нужна, чтобы край буквы не сходился в ноль толщины: такой край
+    /// печатается плохо.
+    static let wallFraction = 0.1
+
+    /// Высота верхней поверхности в точке на расстоянии `d` от края.
+    func height(distance d: Double) -> Double {
+        let wall = heightMM * DomeProfile.wallFraction
+        let t = min(max(d, 0) / max(radiusMM, 0.001), 1)
+        let dome = 1 - pow(1 - t, fullness)
+        return wall + (heightMM - wall) * dome
+    }
+
+    /// Полнота купола по параметру «скругление» модели.
+    ///
+    /// Раньше этот параметр задавал радиус скругления верхней кромки; теперь
+    /// он задаёт полноту купола: 0 — острая «палатка», 8 — круглая дуга,
+    /// больше — ещё полнее и круглее.
+    static func fullness(from roundnessMM: Double) -> Double {
+        1 + max(roundnessMM, 0) / 8
+    }
+}
+
+/// Профиль верха буквы для её контура и параметров.
+///
+/// Радиус купола — половина ширины самой толстой части буквы (с учётом
+/// расширения штриха).
+func domeProfile(outline: GlyphOutline, shape: LetterShape) -> DomeProfile {
+    let probe = ContourDistance(contours: outline.contours)
+    let inradius = maxInradius(probe, bounds: outline.bounds)
+    return DomeProfile(
+        radiusMM: max(inradius + shape.strokeExpansionMM, 0.5),
+        heightMM: shape.thicknessMM,
+        fullness: DomeProfile.fullness(from: shape.roundnessMM)
+    )
+}
+
+/// Наибольшее расстояние от внутренности буквы до её контура, мм.
+///
+/// Это половина ширины самой толстой части буквы: она определяет радиус
+/// купола. Расстояние считается точно (по всем отрезкам контура), поэтому
+/// результат не зависит от сетки поиска.
+private func maxInradius(
+    _ distance: ContourDistance,
+    bounds: Rect2,
+    stepMM: Double = 0.4
+) -> Double {
+    var best = 0.0
+    var y = bounds.min.y
+    while y <= bounds.max.y {
+        var x = bounds.min.x
+        while x <= bounds.max.x {
+            let value = distance.exactDistance(x, y)
+            if value > best { best = value }
+            x += stepMM
+        }
+        y += stepMM
+    }
+    return best
 }
 
 // MARK: - Проверка параметров
@@ -213,7 +298,19 @@ final class ContourDistance: @unchecked Sendable {
     private let rowMinY: Double
     private let rowBuckets: [[Int]]
 
-    init(contours: [[Vec2]], cell: Double = 10.0, rowHeight: Double = 0.25) {
+    /// Наибольшее расстояние, которое возвращает `distance(_:_:)`.
+    ///
+    /// Дальше этого расстояние не различается: для знаковой функции этого
+    /// достаточно (знак определяется числом навигаций), а для профиля купола
+    /// расстояние обрезается по радиусу купола.
+    private let maxDistance: Double
+
+    init(
+        contours: [[Vec2]],
+        cell: Double = 10.0,
+        rowHeight: Double = 0.25,
+        maxDistance: Double = 10.0
+    ) {
         var segs: [Segment] = []
         for contour in contours where contour.count >= 3 {
             for index in 0..<contour.count {
@@ -224,6 +321,7 @@ final class ContourDistance: @unchecked Sendable {
         }
         self.segments = segs
         self.cell = cell
+        self.maxDistance = max(maxDistance, cell)
 
         var minX = Double.infinity
         var minY = Double.infinity
@@ -307,7 +405,31 @@ final class ContourDistance: @unchecked Sendable {
             }
         }
         var d = best.isFinite ? best.squareRoot() : cell
-        if d > cell { d = cell }
+        if d > maxDistance { d = maxDistance }
+        return windingNumber(x, y) != 0 ? d : -d
+    }
+
+    /// Точное расстояние до контура со знаком, без усечения и без сетки поиска.
+    ///
+    /// Перебираются все отрезки контура, поэтому результат не зависит от
+    /// размера ячеек. Используется там, где нужна точная величина: например,
+    /// половина ширины самой толстой части буквы.
+    func exactDistance(_ x: Double, _ y: Double) -> Double {
+        var best = Double.infinity
+        for segment in segments {
+            let vx = segment.bx - segment.ax
+            let vy = segment.by - segment.ay
+            let wx = x - segment.ax
+            let wy = y - segment.ay
+            let len2 = vx * vx + vy * vy
+            var t = len2 > 0 ? (wx * vx + wy * vy) / len2 : 0
+            t = min(max(t, 0), 1)
+            let dx = wx - t * vx
+            let dy = wy - t * vy
+            let d2 = dx * dx + dy * dy
+            if d2 < best { best = d2 }
+        }
+        let d = best.isFinite ? best.squareRoot() : cell
         return windingNumber(x, y) != 0 ? d : -d
     }
 

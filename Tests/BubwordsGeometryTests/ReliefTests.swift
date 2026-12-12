@@ -8,7 +8,7 @@ import Manifold3D
 enum ReliefFixtures {
     /// Толщина тела буквы, мм.
     static let thickness = 22.0
-    /// Радиус скругления верхней кромки, мм.
+    /// Полнота купола: параметр «скругление» модели.
     static let roundness = 8.0
 
     /// Контур буквы «B».
@@ -52,9 +52,15 @@ enum ReliefFixtures {
     /// Знаковое расстояние до контура буквы (положительное внутри).
     static let contourDistance = ContourDistance(contours: outline.contours)
 
+    /// Профиль верха буквы — тот же, что и при построении тела.
+    static let profile = domeProfile(
+        outline: outline,
+        shape: LetterShape(thicknessMM: thickness, roundnessMM: roundness)
+    )
+
     /// Высота верхней поверхности буквы в точке, отстоящей от контура на `d`.
     static func topHeight(d: Double) -> Double {
-        BubwordsGeometry.topHeight(d: max(d, 0), radius: roundness, thickness: thickness)
+        profile.height(distance: max(d, 0))
     }
 }
 
@@ -236,8 +242,14 @@ final class ReliefTests: XCTestCase {
             format: "ЗАМЕР РЕЛЬЕФА: верх %.2f мм, у края буквы %.2f мм, падение %.2f мм",
             top, edge, drop
         ))
+        // Падение задаёт высотой купола: у края буквы тело низкое, поэтому
+        // рельеф у края тоже низкий.
         XCTAssertGreaterThan(drop, 3.0, "Верх рельефа у края буквы должен быть заметно ниже вершины")
-        XCTAssertLessThan(drop, 9.0, "Падение не должно превышать 9 мм")
+        XCTAssertLessThan(
+            drop,
+            ReliefFixtures.thickness,
+            "Падение не должно превышать высоту буквы"
+        )
     }
 
     // MARK: - Нулевая глубина

@@ -101,41 +101,65 @@ final class LetterBodyTests: XCTestCase {
 
     // MARK: - Плоский низ
 
-    func testAchievedRoundnessMatchesTarget() throws {
+    func testTopIsDomeWithoutFlatPlate() throws {
         let outline = LetterFixtures.roundedBOutline
         let shape = LetterShape()
         let mesh = LetterFixtures.roundedBBody
-        let distance = ContourDistance(contours: outline.contours)
+        let profile = domeProfile(outline: outline, shape: shape)
 
-        // Замер: расстояние от точки профиля (d, z) до центра идеальной
-        // окружности (R, H − R) в зоне скругления.
-        var radii: [Double] = []
+        // Расстояние считается так же, как при построении тела, иначе у
+        // края буквы значения не совпадут.
+        let distance = ContourDistance(
+            contours: outline.contours,
+            cell: max(16.0, profile.radiusMM + 6.0),
+            maxDistance: profile.radiusMM + 1.0
+        )
+
+        // 1. Верх поверхности совпадает с профилем купола. У самого края
+        //    буквы стоит вертикальная стенка — её точки не лежат наверху,
+        //    поэтому они не проверяются.
+        var checked = 0
+        var maxError = 0.0
+        for vertex in mesh.vertices where vertex.z > 0.5 {
+            let d = distance.distance(vertex.x, vertex.y)
+            guard d >= 1.0 else { continue }
+            let expected = profile.height(distance: d)
+            maxError = max(maxError, abs(vertex.z - expected))
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 100, "Поверхность должна быть измерена")
+        XCTAssertLessThan(maxError, 1.2, "Верх должен следовать профилю купола")
+
+        // 2. У самого края буквы тело низкое: там только стенка.
+        let wall = shape.thicknessMM * DomeProfile.wallFraction
+        var edgeHeights: [Double] = []
         for vertex in mesh.vertices {
             let d = distance.distance(vertex.x, vertex.y)
-            guard d >= -0.05,
-                  d <= shape.roundnessMM + 0.6,
-                  vertex.z >= shape.thicknessMM - shape.roundnessMM - 0.6
-            else { continue }
-            let dx = d - shape.roundnessMM
-            let dz = vertex.z - (shape.thicknessMM - shape.roundnessMM)
-            radii.append((dx * dx + dz * dz).squareRoot())
+            guard d >= -0.2, d <= 0.2 else { continue }
+            edgeHeights.append(vertex.z)
         }
+        XCTAssertGreaterThan(edgeHeights.count, 50, "Край буквы должен быть измерен")
+        let maxEdge = edgeHeights.max() ?? 0
+        XCTAssertLessThan(maxEdge, wall + 1.5, "У края буквы не должно быть плоской площадки")
 
-        XCTAssertGreaterThan(radii.count, 100, "Зона скругления должна быть измерена")
-
-        let sorted = radii.sorted()
-        let mean = radii.reduce(0, +) / Double(radii.count)
-        let median = sorted[sorted.count / 2]
-        let spread = (sorted.last ?? 0) - (sorted.first ?? 0)
+        // 3. Плоской верхней площадки нет: полная высота достигается лишь в
+        //    небольшой области вокруг вершины, а не по всей ширине штриха.
+        let top = mesh.vertices.filter { $0.z > shape.thicknessMM - 0.5 }
+        let share = Double(top.count) / Double(max(mesh.vertices.count, 1))
         let stats = solidStats(mesh)
         print(String(
-            format: "ЗАМЕР «B»: радиус средний %.3f мм, медианный %.3f мм, min %.3f, max %.3f, разброс %.3f; объём %.1f мм³; треугольников %d",
-            mean, median, sorted.first ?? 0, sorted.last ?? 0, spread,
-            stats.volumeMM3, stats.triangleCount
+            format: "ЗАМЕР КУПОЛА: радиус %.2f мм, высота %.2f мм, доля вершины %.3f, объём %.1f мм³",
+            profile.radiusMM, shape.thicknessMM, share, stats.volumeMM3
         ))
+        XCTAssertLessThan(share, 0.02, "Плоской верхней площадки быть не должно")
 
-        XCTAssertEqual(median, shape.roundnessMM, accuracy: shape.roundnessMM * 0.15, "Достигнутый радиус вне ±15%")
-        XCTAssertLessThan(spread, 1.0, "Скругление должно быть равномерным по контуру")
+        // 4. Полная высота достигается в вершине.
+        XCTAssertEqual(
+            stats.bounds.max.z,
+            shape.thicknessMM,
+            accuracy: 0.6,
+            "Высота буквы должна быть полной"
+        )
     }
 
     func testBottomIsFlat() throws {

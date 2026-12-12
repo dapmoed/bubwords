@@ -73,9 +73,10 @@ struct LetterPanel: View {
                 LabeledContent("Толщина") {
                     slider(value: thicknessBinding, range: 6...45, step: 0.5)
                 }
-                LabeledContent("Скругление") {
+                LabeledContent("Выпуклость") {
                     slider(value: roundnessBinding, range: 0...25, step: 0.5)
                 }
+                .help("Насколько круглый получается верх буквы: чем больше, тем полнее купол")
                 LabeledContent("Толщина штриха") {
                     slider(value: expansionBinding, range: 0...6, step: 0.1)
                 }
