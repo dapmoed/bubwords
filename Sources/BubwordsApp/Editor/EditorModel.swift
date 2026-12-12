@@ -45,12 +45,16 @@ public enum EditorError: LocalizedError {
     case nothingToExport
     /// Шрифт не найден или не содержит нужных символов.
     case fontProblem(String)
+    /// Тело не собралось (экспорт).
+    case buildFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .nothingToExport:
             return "Экспортировать нечего: сначала дождитесь сборки превью."
         case .fontProblem(let detail):
+            return detail
+        case .buildFailed(let detail):
             return detail
         }
     }
@@ -91,6 +95,21 @@ public final class EditorModel {
     /// Библиотека орнаментов.
     public let ornamentLibrary = OrnamentLibrary()
 
+    /// Выбранная буква: индекс символа в исходном тексте.
+    ///
+    /// Выбор не входит в проект, поэтому он не сохраняется в файле и не
+    /// запускает пересборку.
+    public var selectedLetterIndex: Int?
+
+    /// Контуры букв в локальной системе координат буквы (без масштаба стола).
+    ///
+    /// Нужны виду сверху: там орнаменты двигаются в тех же миллиметрах, что и
+    /// хранит `OrnamentPlacement`.
+    public private(set) var letterOutlines: [Int: GlyphOutline] = [:]
+
+    /// Начало глифа буквы в системе координат текста, мм.
+    public private(set) var letterOrigins: [Int: Vec2] = [:]
+
     /// Шрифты, загруженные пользователем.
     public var loadedFonts: [FontRef] = []
 
@@ -105,6 +124,33 @@ public final class EditorModel {
     @ObservationIgnored
     private var buildTask: Task<Void, Never>?
 
+    /// Снимок проекта перед непрерывным жестом (перетаскивание, щипок).
+    ///
+    /// Пока снимок есть, правки не регистрируются в менеджере отмены по
+    /// отдельности: за жест получается одна запись.
+    @ObservationIgnored
+    private var liveSnapshot: Project?
+
+    /// Отпечаток параметров, от которых зависит геометрия букв.
+    @ObservationIgnored
+    private var geometryFingerprint: String?
+
+    /// Кэш тел букв: изменение одного орнамента пересобирает только одну
+    /// букву, остальные берутся из кэша.
+    @ObservationIgnored
+    private let buildCache = BuildCache()
+
+    /// Планировщик сборок: задержка после последнего изменения и отмена
+    /// предыдущей (устаревшей) сборки.
+    @ObservationIgnored
+    private let scheduler = BuildScheduler<BuildOutcome>(
+        debounce: .nanoseconds(Int(EditorModel.debounceNanoseconds))
+    )
+
+    /// Номер текущей сборки: устаревший результат не публикуется.
+    @ObservationIgnored
+    private var buildGeneration = 0
+
     /// Очередь сборки: сериальная, поэтому две сборки не идут одновременно.
     @ObservationIgnored
     nonisolated static let buildQueue = DispatchQueue(label: "bubwords.build", qos: .userInitiated)
@@ -117,6 +163,7 @@ public final class EditorModel {
     public init(project: Project = EditorModel.defaultProject) {
         self.project = project
         undoProxy.model = self
+        refreshLetterGeometry()
     }
 
     /// Проект по умолчанию: кириллический шрифт и короткое слово.
@@ -142,26 +189,50 @@ public final class EditorModel {
         guard copy != before else { return }
 
         project = copy
+        refreshLetterGeometry()
+
+        // Во время непрерывного жеста отмена регистрируется один раз —
+        // в конце жеста (`endLiveEdit`).
+        guard liveSnapshot == nil else { return }
         registerUndo(before: before, after: copy)
     }
 
     /// Пересобирает превью прямо сейчас.
+    ///
+    /// Сборка откладывается на 150 мс: серия быстрых правок (ползунок толщины)
+    /// не должна запускать тяжёлую сборку для каждого изменения. Предыдущая
+    /// сборка отменяется, её результат не публикуется.
+    ///
+    /// Для экрана используется качество `preview` — тело получается легче и
+    /// собирается быстрее; для файла — качество `export` (см. `export`).
     public func rebuild() {
         buildTask?.cancel()
+        buildGeneration += 1
+        let generation = buildGeneration
+
         isBuilding = true
         lastError = nil
 
         let snapshot = project
         let library = ornamentLibrary
+        let cache = buildCache
 
-        buildTask = Task { [weak self] in
-            // Пауза перед сборкой: короткие правки не запускают её дважды.
-            try? await Task.sleep(nanoseconds: Self.debounceNanoseconds)
-            guard !Task.isCancelled else { return }
+        // Планировщик отменяет предыдущую сборку и запускает новую с задержкой.
+        let scheduled = scheduler.schedule {
+            await EditorModel.build(
+                project: snapshot,
+                library: library,
+                cache: cache,
+                quality: .preview
+            )
+        }
 
-            let outcome = await Self.build(project: snapshot, library: library)
+        buildTask = Task { @MainActor [weak self] in
+            let outcome = await scheduled.value
+            // Сборка могла быть отменена (результат — nil) или устареть.
             guard !Task.isCancelled else { return }
-            guard let self else { return }
+            guard let outcome, let self else { return }
+            guard generation == self.buildGeneration else { return }
 
             self.apply(outcome)
         }
@@ -172,13 +243,198 @@ public final class EditorModel {
         rebuild()
     }
 
+    // MARK: - Орнаменты
+
+    /// Контур буквы (nil — такой буквы нет или шрифт не разобран).
+    public func outline(for letterIndex: Int) -> GlyphOutline? {
+        letterOutlines[letterIndex]
+    }
+
+    /// Высота буквы в локальной системе буквы, мм.
+    public func letterHeight(for letterIndex: Int) -> Double {
+        letterOutlines[letterIndex]?.bounds.height ?? project.shape.capHeightMM
+    }
+
+    /// Текущее положение орнамента на букве.
+    ///
+    /// Если положение не записано, оно считается по умолчанию: по центру
+    /// буквы, размер 60% её высоты.
+    public func placement(for letterIndex: Int) -> OrnamentPlacement? {
+        guard let identifier = project.ornamentIDs[letterIndex] else { return nil }
+        if let stored = project.ornaments[letterIndex] { return stored }
+
+        guard let outline = letterOutlines[letterIndex],
+              let shape = try? ornamentLibrary.shape(id: identifier) else { return nil }
+        return defaultPlacement(for: outline, ornament: shape)
+    }
+
+    /// Форма орнамента на букве с учётом поворота и зеркала.
+    ///
+    /// Размер не важен: миниатюра сама вписывает фигуру в рамку.
+    public func ornamentShape(for letterIndex: Int) -> OrnamentShape? {
+        guard let identifier = project.ornamentIDs[letterIndex] else { return nil }
+        guard let shape = try? ornamentLibrary.shape(id: identifier) else { return nil }
+        guard let placement = placement(for: letterIndex) else { return shape }
+
+        return transformed(
+            shape,
+            sizeMM: placement.sizeMM,
+            rotationDegrees: placement.rotationDegrees,
+            mirrored: placement.mirrored,
+            center: Vec2(x: 0, y: 0)
+        )
+    }
+
+    /// Назначает букве орнамент из библиотеки.
+    ///
+    /// Положение ставится по умолчанию: по центру буквы.
+    public func setOrnament(letterIndex: Int, id: String) {
+        guard let outline = letterOutlines[letterIndex] else {
+            reportError("Не удалось назначить орнамент: буква не найдена в слове.")
+            return
+        }
+        guard let shape = try? ornamentLibrary.shape(id: id) else {
+            reportError("Не удалось назначить орнамент: не удалось прочитать его форму.")
+            return
+        }
+
+        let placement = defaultPlacement(for: outline, ornament: shape)
+        update { project in
+            project.setOrnament(letterIndex: letterIndex, id: id, placement: placement)
+        }
+        selectedLetterIndex = letterIndex
+    }
+
+    /// Убирает орнамент с буквы.
+    public func removeOrnament(letterIndex: Int) {
+        update { project in
+            project.removeOrnament(letterIndex: letterIndex)
+        }
+    }
+
+    /// Смещает орнамент относительно центра буквы, мм.
+    public func moveOrnament(letterIndex: Int, by delta: Vec2) {
+        guard let current = placement(for: letterIndex) else { return }
+        let moved = movedPlacement(current, by: delta)
+        update { project in
+            project.ornaments[letterIndex] = moved
+        }
+    }
+
+    /// Меняет размер орнамента: больший габарит, мм.
+    ///
+    /// Размер ограничен диапазоном 5…200% высоты буквы.
+    public func resizeOrnament(letterIndex: Int, to sizeMM: Double) {
+        guard let current = placement(for: letterIndex) else { return }
+        let resized = resizedPlacement(
+            current,
+            to: sizeMM,
+            letterHeightMM: letterHeight(for: letterIndex)
+        )
+        update { project in
+            project.ornaments[letterIndex] = resized
+        }
+    }
+
+    /// Поворачивает орнамент против часовой стрелки, градусы.
+    public func rotateOrnament(letterIndex: Int, by degrees: Double) {
+        guard let current = placement(for: letterIndex) else { return }
+        let rotated = rotatedPlacement(current, by: degrees)
+        update { project in
+            project.ornaments[letterIndex] = rotated
+        }
+    }
+
+    /// Зеркалит орнамент относительно оси Y.
+    public func mirrorOrnament(letterIndex: Int) {
+        update { project in
+            project.mirrorOrnament(letterIndex: letterIndex)
+        }
+    }
+
+    // MARK: - Непрерывные жесты
+
+    /// Начинает непрерывную правку (перетаскивание, щипок, поворот).
+    ///
+    /// Пока правка не закончена, в менеджер отмены ничего не пишется.
+    public func beginLiveEdit() {
+        if liveSnapshot == nil {
+            liveSnapshot = project
+        }
+    }
+
+    /// Заканчивает непрерывную правку: одним действием она попадает в историю.
+    public func endLiveEdit() {
+        guard let before = liveSnapshot else { return }
+        liveSnapshot = nil
+        guard before != project else { return }
+        registerUndo(before: before, after: project)
+    }
+
+    // MARK: - Геометрия букв
+
+    /// Пересчитывает контуры букв, если изменились текст, шрифт или форма.
+    ///
+    /// Контуры нужны виду сверху и правилам размещения орнамента; они
+    /// считаются в локальной системе буквы (без масштаба стола), поэтому
+    /// миллиметры совпадают с теми, что хранит `OrnamentPlacement`.
+    private func refreshLetterGeometry() {
+        let project = self.project
+        let fingerprint = [
+            project.text,
+            project.font.postScriptName,
+            project.font.fileURL?.path ?? "",
+            String(project.shape.capHeightMM),
+            String(project.letterSpacingMM)
+        ].joined(separator: "|")
+
+        guard fingerprint != geometryFingerprint else { return }
+        geometryFingerprint = fingerprint
+
+        var outlines: [Int: GlyphOutline] = [:]
+        var origins: [Int: Vec2] = [:]
+
+        if let glyphs = try? shapedGlyphs(
+            text: project.text,
+            font: project.font,
+            capHeightMM: project.shape.capHeightMM,
+            letterSpacingMM: project.letterSpacingMM
+        ) {
+            for item in glyphs where !item.character.isWhitespace {
+                guard let outline = try? glyphOutline(
+                    glyph: item.glyph,
+                    font: project.font,
+                    capHeightMM: project.shape.capHeightMM
+                ) else { continue }
+                outlines[item.index] = outline
+                origins[item.index] = item.origin
+            }
+        }
+
+        letterOutlines = outlines
+        letterOrigins = origins
+    }
+
     // MARK: - Экспорт
 
-    /// Экспортирует собранное тело в файл.
+    /// Экспортирует тело слова в файл.
+    ///
+    /// В файл попадает тело качества `export`: оно точнее и глаже, чем тело
+    /// превью. Сборка для файла выполняется целиком, поэтому она занимает
+    /// больше времени, чем сборка превью.
     public func export(to url: URL, format: ExportFormat) throws {
-        guard let mesh = preview else {
+        guard preview != nil else {
             throw EditorError.nothingToExport
         }
+
+        let snapshot = project
+        let library = ornamentLibrary
+        let cache = buildCache
+
+        isBuilding = true
+        defer { isBuilding = false }
+
+        let mesh = try Self.exportBody(project: snapshot, library: library, cache: cache)
 
         switch format {
         case .stl:
@@ -254,11 +510,20 @@ public final class EditorModel {
     /// Сборка вне главного актора: тело строится в фоновой очереди.
     private nonisolated static func build(
         project: Project,
-        library: OrnamentLibrary
+        library: OrnamentLibrary,
+        cache: BuildCache,
+        quality: BuildQuality
     ) async -> BuildOutcome {
         await withCheckedContinuation { continuation in
             buildQueue.async {
-                continuation.resume(returning: buildSynchronously(project: project, library: library))
+                continuation.resume(
+                    returning: buildSynchronously(
+                        project: project,
+                        library: library,
+                        cache: cache,
+                        quality: quality
+                    )
+                )
             }
         }
     }
@@ -266,21 +531,66 @@ public final class EditorModel {
     /// Синхронная сборка: тело слова и предупреждения печати.
     private nonisolated static func buildSynchronously(
         project: Project,
-        library: OrnamentLibrary
+        library: OrnamentLibrary,
+        cache: BuildCache,
+        quality: BuildQuality
     ) -> BuildOutcome {
         do {
-            let build = try buildWord(project) { identifier in
-                guard let shape = try? library.shape(id: identifier) else {
-                    throw OrnamentLibraryError.unknownItem(identifier)
-                }
-                return shape
-            }
+            let build = try buildWord(
+                project,
+                ornamentResolver: { identifier in
+                    guard let shape = try? library.shape(id: identifier) else {
+                        throw OrnamentLibraryError.unknownItem(identifier)
+                    }
+                    return shape
+                },
+                quality: quality,
+                cache: cache
+            )
 
             let warnings = computeWarnings(project: project, build: build, library: library)
             return .success(mesh: build.mesh, warnings: warnings)
         } catch {
             return .failure(message: describe(error))
         }
+    }
+
+    /// Тело для экспорта: качество `export`.
+    ///
+    /// Сборка идёт в фоновой очереди, вызывающий поток ждёт результата.
+    private nonisolated static func exportBody(
+        project: Project,
+        library: OrnamentLibrary,
+        cache: BuildCache
+    ) throws -> TriangleMesh {
+        let box = ResultBox<TriangleMesh>()
+        let semaphore = DispatchSemaphore(value: 0)
+
+        buildQueue.async {
+            do {
+                let mesh = try exportMesh(
+                    project,
+                    ornamentResolver: { identifier in
+                        guard let shape = try? library.shape(id: identifier) else {
+                            throw OrnamentLibraryError.unknownItem(identifier)
+                        }
+                        return shape
+                    },
+                    cache: cache
+                )
+                box.value = .success(mesh)
+            } catch {
+                box.value = .failure(EditorError.buildFailed(describe(error)))
+            }
+            semaphore.signal()
+        }
+
+        semaphore.wait()
+
+        guard let result = box.value else {
+            throw EditorError.nothingToExport
+        }
+        return try result.get()
     }
 
     /// Русское описание ошибки сборки.
@@ -387,4 +697,26 @@ public final class EditorModel {
 /// модель изнутри.
 private final class UndoProxy {
     weak var model: EditorModel?
+}
+
+/// Ящик для результата фоновой сборки.
+///
+/// Замыкание `DispatchQueue.async` — `@Sendable`, поэтому обычную переменную
+/// оно менять не может: результат кладётся в объект с замком.
+private final class ResultBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<Value, Error>?
+
+    var value: Result<Value, Error>? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
 }

@@ -44,8 +44,12 @@ public actor BuildCache {
     private final class Storage: @unchecked Sendable {
         private let lock = NSLock()
         private var meshes: [String: TriangleMesh] = [:]
+        private var order: [String] = []
         private var hits = 0
         private var builds = 0
+
+        /// Предел числа тел в кэше: иначе долгая сессия правки съела бы память.
+        private let limit = 64
 
         func value(for key: String) -> TriangleMesh? {
             lock.lock()
@@ -56,7 +60,16 @@ public actor BuildCache {
         func store(_ mesh: TriangleMesh, for key: String) {
             lock.lock()
             defer { lock.unlock() }
+            if meshes.index(forKey: key) == nil {
+                order.append(key)
+            }
             meshes[key] = mesh
+
+            // Самое старое тело вытесняется, когда кэш переполнен.
+            while order.count > limit {
+                let oldest = order.removeFirst()
+                meshes.removeValue(forKey: oldest)
+            }
         }
 
         func countHit() {
@@ -81,6 +94,7 @@ public actor BuildCache {
             lock.lock()
             defer { lock.unlock() }
             meshes.removeAll()
+            order.removeAll()
             hits = 0
             builds = 0
         }
