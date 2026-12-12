@@ -68,8 +68,12 @@ final class PlacementTests: XCTestCase {
         XCTAssertEqual(absolute.x, outline.bounds.center.x, accuracy: 0.01)
         XCTAssertEqual(absolute.y, outline.bounds.center.y, accuracy: 0.01)
 
-        // Размер — 60% высоты буквы.
-        XCTAssertEqual(placement.sizeMM, 0.6 * outline.bounds.height, accuracy: 0.01)
+        // Размер — 35% высоты буквы.
+        XCTAssertEqual(
+            placement.sizeMM,
+            OrnamentPlacementLimits.defaultSizeRatio * outline.bounds.height,
+            accuracy: 0.01
+        )
     }
 
     func testDefaultPlacementFitsNarrowLetter() throws {
@@ -85,7 +89,10 @@ final class PlacementTests: XCTestCase {
         // Орнамент не выходит за ширину буквы.
         XCTAssertLessThanOrEqual(placement.sizeMM, 0.9 * outline.bounds.width)
         // Узкая буква ограничивает размер сильнее, чем высота.
-        XCTAssertLessThan(placement.sizeMM, 0.6 * outline.bounds.height)
+        XCTAssertLessThan(
+            placement.sizeMM,
+            OrnamentPlacementLimits.defaultSizeRatio * outline.bounds.height
+        )
     }
 
     // MARK: - Перемещение, размер, удаление

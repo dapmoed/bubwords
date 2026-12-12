@@ -83,6 +83,10 @@ public func makeLetterBody(
 
     // Доводка меша: без `smoothOut` — он выгибает тело наружу и опускает низ
     // ниже z = 0.
+    //
+    // Уточнение по допуску убирает «гребёнку» на стенках: без него изоповерхность
+    // видно ступеньками сетки. Допуск черновика крупнее, поэтому уточнение
+    // заметно дешевле, чем при экспорте.
     let refined = solid.refine(edgeLength: 1.0).refine(tolerance: refineToleranceMM)
 
     guard refined.status == nil else {
@@ -110,6 +114,7 @@ private func snapBottom(_ vertices: [Vec3]) -> [Vec3] {
 /// Высота полосы, прижимаемой к плоскости стола, мм.
 private let bottomSnapMM = 0.01
 
+
 // MARK: - Тело уровневого множества
 
 /// Тело буквы как изо-поверхность знаковой функции расстояния.
@@ -121,17 +126,19 @@ private func levelSetBody(
     let distance = ContourDistance(contours: outline.contours)
     let thickness = shape.thicknessMM
     let radius = shape.roundnessMM
+    let expansion = shape.strokeExpansionMM
 
     // Тело не должно касаться границ сетки: запас 1,5 мм по XY и по 1 мм по Z.
+    // Расширение штриха добавляется к габаритам контура.
     let bounds = (
         min: Vec3(
-            x: outline.bounds.min.x - 1.5,
-            y: outline.bounds.min.y - 1.5,
+            x: outline.bounds.min.x - expansion - 1.5,
+            y: outline.bounds.min.y - expansion - 1.5,
             z: -1.0
         ),
         max: Vec3(
-            x: outline.bounds.max.x + 1.5,
-            y: outline.bounds.max.y + 1.5,
+            x: outline.bounds.max.x + expansion + 1.5,
+            y: outline.bounds.max.y + expansion + 1.5,
             z: thickness + 1.0
         )
     )
@@ -139,7 +146,11 @@ private func levelSetBody(
     return Manifold<Vec3>.levelSet(bounds: bounds, edgeLength: edgeLengthMM) { point in
         // В Manifold знак положительный ВНУТРИ тела (иначе получается коробка
         // с выемкой вместо тела).
-        let d = distance.distance(point.x, point.y)
+        //
+        // Расширение штриха сдвигает границу тела наружу: к расстоянию до
+        // контура добавляется `expansion`, поэтому тело становится массивнее,
+        // а профиль верха отсчитывается уже от новой границы.
+        let d = distance.distance(point.x, point.y) + expansion
         let cap = topHeight(d: max(d, 0), radius: radius, thickness: thickness)
         return min(d, min(point.z, cap - point.z))
     }
@@ -168,6 +179,9 @@ private func validate(_ shape: LetterShape) throws {
     }
     guard shape.roundnessMM >= 0 else {
         throw GeometryError.invalidParameters("Радиус скругления не может быть отрицательным")
+    }
+    guard shape.strokeExpansionMM >= 0 else {
+        throw GeometryError.invalidParameters("Расширение штриха не может быть отрицательным")
     }
     guard shape.bottomChamferMM == 0 else {
         throw GeometryError.invalidParameters("Нижний фасок в этой версии не поддерживается")

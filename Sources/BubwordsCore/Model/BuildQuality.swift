@@ -42,7 +42,7 @@ public enum BuildQuality: Sendable, Equatable {
     /// Меньше допуск — больше треугольников и точнее поверхность.
     public var refineToleranceMM: Double {
         switch self {
-        case .preview: return 0.1
+        case .preview: return 0.15
         case .export: return 0.03
         }
     }
@@ -54,7 +54,7 @@ public enum BuildQuality: Sendable, Equatable {
     /// строится заметно быстрее.
     public var levelSetEdgeLengthMM: Double {
         switch self {
-        case .preview: return 0.8
+        case .preview: return 0.7
         case .export: return 0.5
         }
     }

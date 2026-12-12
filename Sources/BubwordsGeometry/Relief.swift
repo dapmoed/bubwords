@@ -28,10 +28,14 @@ public func ornamentFootprint(
     outline: GlyphOutline,
     ornament: OrnamentShape,
     placement: OrnamentPlacement,
-    relief: ReliefSpec
+    relief: ReliefSpec,
+    expansionMM: Double = 0
 ) throws -> CrossSection<Vec2> {
     guard relief.edgeMarginMM >= 0 else {
         throw GeometryError.invalidParameters("Отступ орнамента от края буквы не может быть отрицательным")
+    }
+    guard expansionMM >= 0 else {
+        throw GeometryError.invalidParameters("Расширение штриха не может быть отрицательным")
     }
 
     let letter = try letterSection(outline)
@@ -39,34 +43,29 @@ public func ornamentFootprint(
         throw GeometryError.emptyOutline
     }
 
+    // Силуэт буквы: контур глифа, раздутый на расширение штриха. Рельеф
+    // наносится только там, где орнамент закрывает реальное тело, поэтому
+    // след обрезается именно по силуэту, а не по исходному контуру.
+    let silhouette = expansionMM > 0
+        ? letter.offset(amount: expansionMM)
+        : letter
+
     // Центр орнамента задан относительно центра габаритов буквы.
     let letterCenter = outline.bounds.center
-    let placed = transformed(
-        ornament,
-        sizeMM: placement.sizeMM,
-        rotationDegrees: placement.rotationDegrees,
-        mirrored: placement.mirrored,
+    let ornamentSection = try placedOrnamentSection(
+        ornament: ornament,
+        placement: placement,
         center: Vec2(
             x: letterCenter.x + placement.center.x,
             y: letterCenter.y + placement.center.y
         )
     )
 
-    let polygons = placed.contours
-        .filter { $0.count >= 3 }
-        .map { Polygon(vertices: $0) }
-    guard !polygons.isEmpty else {
-        throw GeometryError.emptyOutline
-    }
-
-    // evenOdd: внутренние контуры орнамента (дырки) вычитаются.
-    let ornamentSection = CrossSection<Vec2>(polygons: polygons, fillRule: .evenOdd)
-
     // Отрицательный отступ сжимает букву внутрь (см. Manifold: положительный
     // delta расширяет внешние контуры и стягивает внутренние).
     let inner = relief.edgeMarginMM > 0
-        ? letter.offset(amount: -relief.edgeMarginMM)
-        : letter
+        ? silhouette.offset(amount: -relief.edgeMarginMM)
+        : silhouette
 
     let footprint = ornamentSection.boolean(.intersection, with: inner)
 
@@ -79,6 +78,66 @@ public func ornamentFootprint(
     }
 
     return footprint
+}
+
+/// Сечение орнамента, перенесённого на букву по её параметрам положения.
+///
+/// Орнамент переносится (масштаб, поворот, зеркало) в систему координат
+/// буквы; внутренние контуры (дырки) вычитаются правилом нечётности.
+func placedOrnamentSection(
+    ornament: OrnamentShape,
+    placement: OrnamentPlacement,
+    center: Vec2
+) throws -> CrossSection<Vec2> {
+    let placed = transformed(
+        ornament,
+        sizeMM: placement.sizeMM,
+        rotationDegrees: placement.rotationDegrees,
+        mirrored: placement.mirrored,
+        center: center
+    )
+
+    let polygons = placed.contours
+        .filter { $0.count >= 3 }
+        .map { Polygon(vertices: $0) }
+    guard !polygons.isEmpty else {
+        throw GeometryError.emptyOutline
+    }
+
+    return CrossSection<Vec2>(polygons: polygons, fillRule: .evenOdd)
+}
+
+/// Покрытие буквы орнаментом.
+///
+/// Это доля площади буквы, закрытая орнаментом: она показывает, какую
+/// часть буквы займёт рельеф. Орнамент может выходить за край буквы — тогда
+/// закрытая часть меньше ста процентов.
+public enum OrnamentCoverage {
+
+    /// Доля буквы, закрытая орнаментом (0…1).
+    public static func ratio(
+        outline: GlyphOutline,
+        ornament: OrnamentShape,
+        placement: OrnamentPlacement
+    ) -> Double {
+        guard let letter = try? letterSection(outline), !letter.isEmpty else { return 0 }
+        let letterArea = abs(letter.area)
+        guard letterArea > 0 else { return 0 }
+
+        let letterCenter = outline.bounds.center
+        guard let section = try? placedOrnamentSection(
+            ornament: ornament,
+            placement: placement,
+            center: Vec2(
+                x: letterCenter.x + placement.center.x,
+                y: letterCenter.y + placement.center.y
+            )
+        ) else { return 0 }
+
+        let overlap = section.boolean(.intersection, with: letter)
+        let ratio = abs(overlap.area) / letterArea
+        return min(1, max(0, ratio))
+    }
 }
 
 /// Наносит рельеф на тело буквы.

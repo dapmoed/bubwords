@@ -13,10 +13,11 @@ struct UsageError: Error {
 /// Разобранные параметры подкоманды `letter`.
 struct LetterOptions {
     var character: Character = "B"
-    var fontName: String = "ArialRoundedMTBold"
+    var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
     var thicknessMM: Double = 22
     var roundnessMM: Double = 8
+    var expansionMM: Double = 0
     var output: URL = URL(fileURLWithPath: "out/letter.stl")
 }
 
@@ -24,10 +25,11 @@ struct LetterOptions {
 struct OrnamentOptions {
     var file: URL = URL(fileURLWithPath: "")
     var character: Character = "B"
-    var fontName: String = "ArialRoundedMTBold"
+    var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
     var thicknessMM: Double = 22
     var roundnessMM: Double = 8
+    var expansionMM: Double = 0
     var sizeMM: Double = 24
     var depthMM: Double = 2.5
     var softnessMM: Double = 1.0
@@ -41,10 +43,11 @@ struct OrnamentOptions {
 /// Разобранные параметры подкоманды `word`.
 struct WordOptions {
     var text: String = ""
-    var fontName: String = "ArialRoundedMTBold"
+    var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
     var thicknessMM: Double = 22
     var roundnessMM: Double = 8
+    var expansionMM: Double = 0
     var letterSpacingMM: Double = 0
     var fitToPlate: Bool = false
     /// Орнаменты: индекс буквы в исходном тексте → идентификатор орнамента.
@@ -65,7 +68,7 @@ let usage = """
 
 Параметры `letter`:
   <символ>        символ буквы (например B или Б)
-  --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
+  --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
   --thickness     толщина тела, мм (по умолчанию 22)
   --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
@@ -81,7 +84,7 @@ let usage = """
   --x             смещение орнамента по X относительно центра буквы, мм
   --y             смещение орнамента по Y относительно центра буквы, мм
   --character     символ буквы (по умолчанию B)
-  --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
+  --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
   --thickness     толщина тела, мм (по умолчанию 22)
   --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
@@ -91,7 +94,7 @@ let usage = """
   <текст>         текст слова (в кавычках, если есть пробелы)
   --ornament      орнамент на букве: <индекс буквы>=<файл.svg или элемент библиотеки>
                   (ключ можно указать несколько раз)
-  --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
+  --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
   --thickness     толщина тела, мм (по умолчанию 22)
   --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
@@ -142,6 +145,8 @@ func parseLetterOptions(_ arguments: [String]) throws -> LetterOptions {
             options.thicknessMM = try number(for: argument, value: try value())
         case "--roundness":
             options.roundnessMM = try number(for: argument, value: try value())
+        case "--expansion":
+            options.expansionMM = try number(for: argument, value: try value())
         case "--out":
             options.output = URL(fileURLWithPath: try value())
         default:
@@ -219,6 +224,8 @@ func parseOrnamentOptions(_ arguments: [String]) throws -> OrnamentOptions {
             options.thicknessMM = try number(for: argument, value: try value())
         case "--roundness":
             options.roundnessMM = try number(for: argument, value: try value())
+        case "--expansion":
+            options.expansionMM = try number(for: argument, value: try value())
         case "--out":
             options.output = URL(fileURLWithPath: try value())
         default:
@@ -248,7 +255,8 @@ func runLetter(_ arguments: [String]) throws {
     let shape = LetterShape(
         capHeightMM: options.heightMM,
         thicknessMM: options.thicknessMM,
-        roundnessMM: options.roundnessMM
+        roundnessMM: options.roundnessMM,
+        strokeExpansionMM: options.expansionMM
     )
     let mesh = try makeLetterBody(outline, shape: shape)
 
@@ -313,7 +321,8 @@ func runOrnament(_ arguments: [String]) throws {
     let shape = LetterShape(
         capHeightMM: options.heightMM,
         thicknessMM: options.thicknessMM,
-        roundnessMM: options.roundnessMM
+        roundnessMM: options.roundnessMM,
+        strokeExpansionMM: options.expansionMM
     )
     let body = try makeLetterBody(outline, shape: shape)
 
@@ -332,7 +341,8 @@ func runOrnament(_ arguments: [String]) throws {
         outline: outline,
         ornament: ornament,
         placement: placement,
-        relief: relief
+        relief: relief,
+        expansionMM: options.expansionMM
     )
     let mesh = try applyRelief(
         body: body,
@@ -417,6 +427,8 @@ func parseWordOptions(_ arguments: [String]) throws -> WordOptions {
             options.thicknessMM = try number(for: argument, value: try value())
         case "--roundness":
             options.roundnessMM = try number(for: argument, value: try value())
+        case "--expansion":
+            options.expansionMM = try number(for: argument, value: try value())
         case "--spacing":
             options.letterSpacingMM = try number(for: argument, value: try value())
         case "--fit":
@@ -507,7 +519,8 @@ func runWord(_ arguments: [String]) throws {
         shape: LetterShape(
             capHeightMM: options.heightMM,
             thicknessMM: options.thicknessMM,
-            roundnessMM: options.roundnessMM
+            roundnessMM: options.roundnessMM,
+            strokeExpansionMM: options.expansionMM
         ),
         letterSpacingMM: options.letterSpacingMM,
         relief: ReliefSpec(
@@ -566,6 +579,9 @@ func runWord(_ arguments: [String]) throws {
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 do {
+    // Встроенный шрифт должен быть зарегистрирован до чтения контуров.
+    BundledFonts.registerAll()
+
     guard let command = arguments.first else {
         throw UsageError(message: "Не указана подкоманда.")
     }

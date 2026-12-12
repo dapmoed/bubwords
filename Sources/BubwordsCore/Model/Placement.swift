@@ -6,7 +6,7 @@ import Foundation
 /// высоты буквы, а ширина ограничена долей ширины буквы.
 public enum OrnamentPlacementLimits {
     /// Размер нового орнамента: доля высоты буквы.
-    public static let defaultSizeRatio: Double = 0.6
+    public static let defaultSizeRatio: Double = 0.35
     /// Максимальная ширина орнамента: доля ширины буквы.
     public static let maxWidthRatio: Double = 0.9
     /// Минимальный размер орнамента: доля высоты буквы.

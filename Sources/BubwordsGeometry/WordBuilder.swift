@@ -179,6 +179,8 @@ struct LetterCacheKey: Sendable, CustomStringConvertible {
     var thicknessMM: Double
     /// Радиус скругления, мм.
     var roundnessMM: Double
+    /// Расширение штриха, мм.
+    var strokeExpansionMM: Double
     /// Нижний фасок, мм.
     var bottomChamferMM: Double
     /// Идентификатор орнамента (`nil` — без орнамента).
@@ -206,13 +208,14 @@ struct LetterCacheKey: Sendable, CustomStringConvertible {
         } ?? "-"
 
         return String(
-            format: "letter:v1|char=%@|font=%@|file=%@|shape=%.4f,%.4f,%.4f,%.4f|orn=%@|place=%@|relief=%@,%.4f,%.4f,%.4f|q=%@,%.4f,%.4f|xy=%.4f,%.4f",
+            format: "letter:v2|char=%@|font=%@|file=%@|shape=%.4f,%.4f,%.4f,%.4f,%.4f|orn=%@|place=%@|relief=%@,%.4f,%.4f,%.4f|q=%@,%.4f,%.4f|xy=%.4f,%.4f",
             String(character),
             fontName,
             fontPath.isEmpty ? "-" : fontPath,
             capHeightMM,
             thicknessMM,
             roundnessMM,
+            strokeExpansionMM,
             bottomChamferMM,
             ornamentID ?? "-",
             placement,
@@ -264,6 +267,7 @@ public func buildWord(
         capHeightMM: base.capHeightMM * scale,
         thicknessMM: base.thicknessMM * scale,
         roundnessMM: base.roundnessMM * scale,
+        strokeExpansionMM: base.strokeExpansionMM * scale,
         bottomChamferMM: base.bottomChamferMM
     )
     let relief = ReliefSpec(
@@ -311,6 +315,7 @@ public func buildWord(
             capHeightMM: shape.capHeightMM,
             thicknessMM: shape.thicknessMM,
             roundnessMM: shape.roundnessMM,
+            strokeExpansionMM: shape.strokeExpansionMM,
             bottomChamferMM: shape.bottomChamferMM,
             ornamentID: ornamentID,
             ornamentPlacement: explicitPlacement,
@@ -409,7 +414,8 @@ private func buildLetterBody(
         outline: outline,
         ornament: ornament,
         placement: ornamentPlacement,
-        relief: relief
+        relief: relief,
+        expansionMM: shape.strokeExpansionMM
     )
     guard !footprint.isEmpty else {
         throw GeometryError.emptyOutline
