@@ -159,6 +159,76 @@ private func isInsideLetter(_ point: Vec2, contours: [[Vec2]]) -> Bool {
     return crossings % 2 == 1
 }
 
+/// Ключ кэша тела буквы.
+///
+/// В ключ входят все параметры, влияющие на геометрию буквы: символ, шрифт,
+/// параметры формы, орнамент (идентификатор и положение), параметры рельефа,
+/// уровень качества и положение буквы на столе. Тело буквы кэшируется в
+/// мировой системе координат, поэтому положение буквы тоже часть ключа.
+struct LetterCacheKey: Sendable, CustomStringConvertible {
+
+    /// Символ буквы.
+    var character: Character
+    /// PostScript-имя шрифта.
+    var fontName: String
+    /// Путь к файлу шрифта (пустая строка — системный шрифт).
+    var fontPath: String
+    /// Высота заглавных (уже с учётом масштаба слова), мм.
+    var capHeightMM: Double
+    /// Толщина тела, мм.
+    var thicknessMM: Double
+    /// Радиус скругления, мм.
+    var roundnessMM: Double
+    /// Нижний фасок, мм.
+    var bottomChamferMM: Double
+    /// Идентификатор орнамента (`nil` — без орнамента).
+    var ornamentID: String?
+    /// Явное положение орнамента (`nil` — положение по умолчанию).
+    var ornamentPlacement: OrnamentPlacement?
+    /// Параметры рельефа (уже с учётом масштаба слова).
+    var relief: ReliefSpec
+    /// Уровень качества сборки.
+    var quality: BuildQuality
+    /// Положение буквы на столе, мм.
+    var origin: Vec2
+
+    /// Строковое представление ключа — им заполняется кэш.
+    public var description: String {
+        let placement = ornamentPlacement.map { value -> String in
+            String(
+                format: "%.4f,%.4f,%.4f,%.4f,%d",
+                value.center.x,
+                value.center.y,
+                value.sizeMM,
+                value.rotationDegrees,
+                value.mirrored ? 1 : 0
+            )
+        } ?? "-"
+
+        return String(
+            format: "letter:v1|char=%@|font=%@|file=%@|shape=%.4f,%.4f,%.4f,%.4f|orn=%@|place=%@|relief=%@,%.4f,%.4f,%.4f|q=%@,%.4f,%.4f|xy=%.4f,%.4f",
+            String(character),
+            fontName,
+            fontPath.isEmpty ? "-" : fontPath,
+            capHeightMM,
+            thicknessMM,
+            roundnessMM,
+            bottomChamferMM,
+            ornamentID ?? "-",
+            placement,
+            relief.mode.rawValue,
+            relief.depthMM,
+            relief.softnessMM,
+            relief.edgeMarginMM,
+            quality == .preview ? "preview" : "export",
+            quality.levelSetEdgeLengthMM,
+            quality.refineToleranceMM,
+            origin.x,
+            origin.y
+        )
+    }
+}
+
 /// Собирает слово из отдельных тел букв.
 ///
 /// Для каждой буквы: контур глифа → тело (`makeLetterBody`) → рельеф
@@ -169,14 +239,22 @@ private func isInsideLetter(_ point: Vec2, contours: [[Vec2]]) -> Bool {
 /// букв, толщина, скругление и параметры рельефа масштабируются тем же
 /// коэффициентом: уменьшенное слово сохраняет пропорции.
 ///
+/// Тела букв кэшируются по ключу параметров буквы (`LetterCacheKey`): если
+/// изменился только один орнамент, пересобирается только одна буква.
+///
 /// - Parameters:
 ///   - project: модель слова;
 ///   - ornamentResolver: форма орнамента по идентификатору (элемент
-///     библиотеки или путь к файлу).
+///     библиотеки или путь к файлу);
+///   - quality: уровень качества сборки: `preview` — для экрана, `export` —
+///     для файла;
+///   - cache: кэш тел букв (без него каждая буква собирается заново).
 /// - Throws: `GeometryError.notManifold`, если итоговое тело не замкнуто.
 public func buildWord(
     _ project: Project,
-    ornamentResolver: (String) throws -> OrnamentShape
+    ornamentResolver: (String) throws -> OrnamentShape,
+    quality: BuildQuality = .export,
+    cache: BuildCache? = nil
 ) throws -> WordBuild {
     let layout = try layoutWord(project)
     let scale = layout.scale
@@ -218,35 +296,51 @@ public func buildWord(
         )
         outline = translated(outline, by: placement.origin)
 
-        var body = try makeLetterBody(outline, shape: shape)
+        let ornamentID = project.ornamentIDs[placement.index]
+        // Явное положение задано в единицах проекта — масштабируем вместе
+        // со словом. Положение по умолчанию считается по уже масштабированному
+        // контуру, поэтому берётся как есть.
+        let explicitPlacement = project.ornaments[placement.index].map {
+            scaledPlacement($0, by: scale)
+        }
 
-        if let identifier = project.ornamentIDs[placement.index] {
-            let ornament = try ornamentResolver(identifier)
+        let key = LetterCacheKey(
+            character: placement.character,
+            fontName: project.font.postScriptName,
+            fontPath: project.font.fileURL?.path ?? "",
+            capHeightMM: shape.capHeightMM,
+            thicknessMM: shape.thicknessMM,
+            roundnessMM: shape.roundnessMM,
+            bottomChamferMM: shape.bottomChamferMM,
+            ornamentID: ornamentID,
+            ornamentPlacement: explicitPlacement,
+            relief: relief,
+            quality: quality,
+            origin: placement.origin
+        )
 
-            // Явное положение задано в единицах проекта — масштабируем вместе
-            // со словом. Положение по умолчанию считается по уже масштабированному
-            // контуру, поэтому берётся как есть.
-            let ornamentPlacement: OrnamentPlacement
-            if let explicit = project.ornaments[placement.index] {
-                ornamentPlacement = scaledPlacement(explicit, by: scale)
-            } else {
-                ornamentPlacement = defaultOrnamentPlacement(outline: outline)
+        let body: TriangleMesh
+        if let cache {
+            body = try cache.bodySync(key: key.description) {
+                try buildLetterBody(
+                    outline: outline,
+                    shape: shape,
+                    ornamentID: ornamentID,
+                    ornamentResolver: ornamentResolver,
+                    placement: explicitPlacement,
+                    relief: relief,
+                    quality: quality
+                )
             }
-
-            let footprint = try ornamentFootprint(
+        } else {
+            body = try buildLetterBody(
                 outline: outline,
-                ornament: ornament,
-                placement: ornamentPlacement,
-                relief: relief
-            )
-            guard !footprint.isEmpty else {
-                throw GeometryError.emptyOutline
-            }
-            body = try applyRelief(
-                body: body,
-                footprint: footprint,
-                thicknessMM: shape.thicknessMM,
-                relief: relief
+                shape: shape,
+                ornamentID: ornamentID,
+                ornamentResolver: ornamentResolver,
+                placement: explicitPlacement,
+                relief: relief,
+                quality: quality
             )
         }
 
@@ -264,6 +358,70 @@ public func buildWord(
         layout: layout,
         stats: stats
     )
+}
+
+/// Тело слова для экспорта: качество `export`.
+///
+/// Файл должен содержать гладкое и точное тело, поэтому экспорт не
+/// использует упрощённое тело превью.
+///
+/// - Parameters:
+///   - project: модель слова;
+///   - ornamentResolver: форма орнамента по идентификатору;
+///   - cache: кэш тел букв.
+/// - Returns: замкнутое тело слова.
+public func exportMesh(
+    _ project: Project,
+    ornamentResolver: (String) throws -> OrnamentShape,
+    cache: BuildCache? = nil
+) throws -> TriangleMesh {
+    try buildWord(
+        project,
+        ornamentResolver: ornamentResolver,
+        quality: .export,
+        cache: cache
+    ).mesh
+}
+
+/// Собирает тело одной буквы: тело по контуру и, если задан орнамент, рельеф.
+private func buildLetterBody(
+    outline: GlyphOutline,
+    shape: LetterShape,
+    ornamentID: String?,
+    ornamentResolver: (String) throws -> OrnamentShape,
+    placement: OrnamentPlacement?,
+    relief: ReliefSpec,
+    quality: BuildQuality
+) throws -> TriangleMesh {
+    var body = try makeLetterBody(
+        outline,
+        shape: shape,
+        levelSetEdgeLengthMM: quality.levelSetEdgeLengthMM,
+        refineToleranceMM: quality.refineToleranceMM
+    )
+
+    guard let ornamentID else { return body }
+
+    let ornament = try ornamentResolver(ornamentID)
+    let ornamentPlacement = placement ?? defaultOrnamentPlacement(outline: outline)
+
+    let footprint = try ornamentFootprint(
+        outline: outline,
+        ornament: ornament,
+        placement: ornamentPlacement,
+        relief: relief
+    )
+    guard !footprint.isEmpty else {
+        throw GeometryError.emptyOutline
+    }
+
+    body = try applyRelief(
+        body: body,
+        footprint: footprint,
+        thicknessMM: shape.thicknessMM,
+        relief: relief
+    )
+    return body
 }
 
 // MARK: - Объединение тел

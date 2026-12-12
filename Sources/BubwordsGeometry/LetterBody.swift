@@ -45,7 +45,19 @@ public func letterSection(
 /// расстояния до контура буквы (см. `docs/spike-rounding.md`, раздел 4).
 /// Знак функции в Manifold положительный ВНУТРИ тела; низ тела остаётся
 /// плоским на z = 0, `smoothOut` не применяется.
-public func makeLetterBody(_ outline: GlyphOutline, shape: LetterShape) throws -> TriangleMesh {
+///
+/// - Parameters:
+///   - outline: контур буквы;
+///   - shape: параметры тела;
+///   - levelSetEdgeLengthMM: шаг сетки уровневого множества, мм. Крупнее шаг —
+///     легче и быстрее тело (уровень качества `preview`);
+///   - refineToleranceMM: допуск уточнения геометрии, мм.
+public func makeLetterBody(
+    _ outline: GlyphOutline,
+    shape: LetterShape,
+    levelSetEdgeLengthMM: Double = 0.5,
+    refineToleranceMM: Double = 0.05
+) throws -> TriangleMesh {
     try validate(shape)
 
     let section = try letterSection(outline, fillRule: .nonZero)
@@ -58,7 +70,11 @@ public func makeLetterBody(_ outline: GlyphOutline, shape: LetterShape) throws -
         // Без скругления — точная призма: объём равен площади сечения × толщине.
         solid = section.extrude(height: shape.thicknessMM)
     } else {
-        solid = try levelSetBody(outline: outline, shape: shape)
+        solid = try levelSetBody(
+            outline: outline,
+            shape: shape,
+            edgeLengthMM: levelSetEdgeLengthMM
+        )
     }
 
     guard solid.status == nil else {
@@ -67,7 +83,7 @@ public func makeLetterBody(_ outline: GlyphOutline, shape: LetterShape) throws -
 
     // Доводка меша: без `smoothOut` — он выгибает тело наружу и опускает низ
     // ниже z = 0.
-    let refined = solid.refine(edgeLength: 1.0).refine(tolerance: 0.05)
+    let refined = solid.refine(edgeLength: 1.0).refine(tolerance: refineToleranceMM)
 
     guard refined.status == nil else {
         throw GeometryError.notManifold
@@ -97,7 +113,11 @@ private let bottomSnapMM = 0.01
 // MARK: - Тело уровневого множества
 
 /// Тело буквы как изо-поверхность знаковой функции расстояния.
-private func levelSetBody(outline: GlyphOutline, shape: LetterShape) throws -> Manifold<Vec3> {
+private func levelSetBody(
+    outline: GlyphOutline,
+    shape: LetterShape,
+    edgeLengthMM: Double = 0.5
+) throws -> Manifold<Vec3> {
     let distance = ContourDistance(contours: outline.contours)
     let thickness = shape.thicknessMM
     let radius = shape.roundnessMM
@@ -116,7 +136,7 @@ private func levelSetBody(outline: GlyphOutline, shape: LetterShape) throws -> M
         )
     )
 
-    return Manifold<Vec3>.levelSet(bounds: bounds, edgeLength: 0.5) { point in
+    return Manifold<Vec3>.levelSet(bounds: bounds, edgeLength: edgeLengthMM) { point in
         // В Manifold знак положительный ВНУТРИ тела (иначе получается коробка
         // с выемкой вместо тела).
         let d = distance.distance(point.x, point.y)
