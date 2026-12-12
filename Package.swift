@@ -7,7 +7,8 @@ let package = Package(
     products: [
         .library(name: "BubwordsCore", targets: ["BubwordsCore"]),
         .library(name: "BubwordsGeometry", targets: ["BubwordsGeometry"]),
-        .executable(name: "bubwords-cli", targets: ["bubwords-cli"])
+        .executable(name: "bubwords-cli", targets: ["bubwords-cli"]),
+        .executable(name: "BubwordsApp", targets: ["BubwordsApp"])
     ],
     dependencies: [
         // Адаптер к Manifold (C++ interop) живёт в цели BubwordsGeometry (Задача 4).
@@ -32,6 +33,18 @@ let package = Package(
             dependencies: ["BubwordsCore", "BubwordsGeometry"],
             // Публичный API BubwordsGeometry упоминает типы Manifold3D
             // (CrossSection), поэтому CLI тоже должен уметь их видеть.
+            swiftSettings: [.interoperabilityMode(.Cxx), .swiftLanguageMode(.v6)]
+        ),
+        .executableTarget(
+            name: "BubwordsApp",
+            dependencies: [
+                "BubwordsCore",
+                "BubwordsGeometry",
+                .product(name: "Manifold", package: "manifold-swift")
+            ],
+            // Публичный API BubwordsGeometry упоминает типы Manifold3D
+            // (CrossSection), поэтому цель должна видеть модуль Manifold.
+            // Сами исходники приложения Manifold3D не импортируют.
             swiftSettings: [.interoperabilityMode(.Cxx), .swiftLanguageMode(.v6)]
         ),
         .testTarget(
