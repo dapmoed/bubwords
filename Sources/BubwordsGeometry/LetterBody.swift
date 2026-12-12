@@ -3,28 +3,12 @@ import BubwordsCore
 import Manifold3D
 
 /// Параметры тела буквы (в миллиметрах).
-public struct LetterShape: Sendable, Equatable, Codable {
-    /// Высота заглавных.
-    public var capHeightMM: Double
-    /// Толщина выдавливания (высота тела по Z).
-    public var thicknessMM: Double
-    /// Радиус скругления верхней кромки.
-    public var roundnessMM: Double
-    /// Нижний фасок (в этой задаче не поддерживается, должно быть 0).
-    public var bottomChamferMM: Double
-
-    public init(
-        capHeightMM: Double = 70,
-        thicknessMM: Double = 22,
-        roundnessMM: Double = 8,
-        bottomChamferMM: Double = 0
-    ) {
-        self.capHeightMM = capHeightMM
-        self.thicknessMM = thicknessMM
-        self.roundnessMM = roundnessMM
-        self.bottomChamferMM = bottomChamferMM
-    }
-}
+///
+/// Определение живёт в `BubwordsCore` (файл `Model/LetterShape.swift`):
+/// на этот тип ссылается модель проекта, а `BubwordsCore` не может зависеть
+/// от `BubwordsGeometry`. Здесь объявлен `typealias`, поэтому публичное имя
+/// `BubwordsGeometry.LetterShape` продолжает работать.
+public typealias LetterShape = BubwordsCore.LetterShape
 
 /// Ошибки построения геометрии буквы.
 public enum GeometryError: Error, Equatable {

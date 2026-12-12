@@ -38,10 +38,30 @@ struct OrnamentOptions {
     var output: URL = URL(fileURLWithPath: "out/ornament.stl")
 }
 
+/// Разобранные параметры подкоманды `word`.
+struct WordOptions {
+    var text: String = ""
+    var fontName: String = "ArialRoundedMTBold"
+    var heightMM: Double = 70
+    var thicknessMM: Double = 22
+    var roundnessMM: Double = 8
+    var letterSpacingMM: Double = 0
+    var fitToPlate: Bool = false
+    /// Орнаменты: индекс буквы в исходном тексте → идентификатор орнамента.
+    var ornaments: [(index: Int, identifier: String)] = []
+    var ornamentSizeMM: Double = 24
+    var depthMM: Double = 2.5
+    var softnessMM: Double = 1.0
+    var edgeMarginMM: Double = 3.0
+    var mode: ReliefSpec.Mode = .emboss
+    var output: URL = URL(fileURLWithPath: "out/word.stl")
+}
+
 let usage = """
 Использование:
   bubwords-cli letter <символ> --font <имя> --height <мм> --thickness <мм> --roundness <мм> --out <путь.stl>
   bubwords-cli ornament <файл.svg> --size <мм> --depth <мм> --mode emboss|deboss [остальные параметры]
+  bubwords-cli word <текст> --ornament <индекс>=<файл.svg> [параметры] --out <путь.stl>
 
 Параметры `letter`:
   <символ>        символ буквы (например B или Б)
@@ -66,6 +86,23 @@ let usage = """
   --thickness     толщина тела, мм (по умолчанию 22)
   --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
   --out           путь к файлу STL (по умолчанию out/ornament.stl)
+
+Параметры `word`:
+  <текст>         текст слова (в кавычках, если есть пробелы)
+  --ornament      орнамент на букве: <индекс буквы>=<файл.svg или элемент библиотеки>
+                  (ключ можно указать несколько раз)
+  --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
+  --height        высота заглавных, мм (по умолчанию 70)
+  --thickness     толщина тела, мм (по умолчанию 22)
+  --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
+  --spacing       межбуквенный интервал, мм (по умолчанию 0)
+  --fit           вписать слово в стол с полями по 10 мм
+  --ornament-size больший габарит орнамента, мм (по умолчанию 24)
+  --depth         глубина рельефа, мм (по умолчанию 2,5)
+  --mode          emboss (выпуклый) или deboss (вдавленный), по умолчанию emboss
+  --softness      ширина смягчения краёв рельефа, мм (по умолчанию 1)
+  --margin        отступ орнамента от края буквы, мм (по умолчанию 3)
+  --out           путь к файлу STL (по умолчанию out/word.stl)
 """
 
 /// Разбирает аргументы подкоманды `letter`.
@@ -335,6 +372,195 @@ func runOrnament(_ arguments: [String]) throws {
     ))
 }
 
+// MARK: - Подкоманда `word`
+
+/// Разбирает аргументы подкоманды `word`.
+func parseWordOptions(_ arguments: [String]) throws -> WordOptions {
+    var options = WordOptions()
+    var index = 0
+
+    if let first = arguments.first, !first.hasPrefix("--") {
+        options.text = first
+        index = 1
+    }
+
+    while index < arguments.count {
+        let argument = arguments[index]
+        guard argument.hasPrefix("--") else {
+            throw UsageError(message: "Неизвестный аргумент «\(argument)».")
+        }
+
+        func value() throws -> String {
+            let next = index + 1
+            guard next < arguments.count else {
+                throw UsageError(message: "Аргументу «\(argument)» нужно значение.")
+            }
+            index = next
+            return arguments[next]
+        }
+
+        switch argument {
+        case "--ornament":
+            let raw = try value()
+            let parts = raw.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let letterIndex = Int(parts[0].trimmingCharacters(in: .whitespaces)),
+                  !parts[1].trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw UsageError(message: "Орнамент «\(raw)» должен быть задан как <индекс буквы>=<файл.svg>.")
+            }
+            options.ornaments.append((index: letterIndex, identifier: String(parts[1])))
+        case "--font":
+            options.fontName = try value()
+        case "--height":
+            options.heightMM = try number(for: argument, value: try value())
+        case "--thickness":
+            options.thicknessMM = try number(for: argument, value: try value())
+        case "--roundness":
+            options.roundnessMM = try number(for: argument, value: try value())
+        case "--spacing":
+            options.letterSpacingMM = try number(for: argument, value: try value())
+        case "--fit":
+            options.fitToPlate = true
+        case "--ornament-size":
+            options.ornamentSizeMM = try number(for: argument, value: try value())
+        case "--depth":
+            options.depthMM = try number(for: argument, value: try value())
+        case "--softness":
+            options.softnessMM = try number(for: argument, value: try value())
+        case "--margin":
+            options.edgeMarginMM = try number(for: argument, value: try value())
+        case "--mode":
+            let raw = try value()
+            guard let mode = ReliefSpec.Mode(rawValue: raw) else {
+                throw UsageError(message: "Режим «\(raw)» неизвестен: ожидается emboss или deboss.")
+            }
+            options.mode = mode
+        case "--out":
+            options.output = URL(fileURLWithPath: try value())
+        default:
+            throw UsageError(message: "Неизвестный аргумент «\(argument)».")
+        }
+        index += 1
+    }
+
+    guard !options.text.isEmpty else {
+        throw UsageError(message: "Не указан текст слова.")
+    }
+
+    return options
+}
+
+/// Форма орнамента по идентификатору: элемент библиотеки или файл.
+func resolveOrnament(_ identifier: String, library: OrnamentLibrary) throws -> OrnamentShape {
+    if library.item(id: identifier) != nil {
+        return try library.shape(id: identifier)
+    }
+
+    let url = URL(fileURLWithPath: identifier)
+    guard FileManager.default.fileExists(atPath: url.path) else {
+        throw UsageError(message: "Орнамент «\(identifier)» не найден: нет ни элемента библиотеки, ни файла.")
+    }
+
+    if url.pathExtension.lowercased() == "svg" {
+        let data = try Data(contentsOf: url)
+        return try traceOrnament(.svg(data))
+    }
+
+    let item = try library.importFile(at: url)
+    return try library.shape(id: item.id)
+}
+
+/// Собирает слово с орнаментами и записывает его в STL.
+func runWord(_ arguments: [String]) throws {
+    let options = try parseWordOptions(arguments)
+
+    var ornamentIDs: [Int: String] = [:]
+    var ornaments: [Int: OrnamentPlacement] = [:]
+
+    let font = FontRef(postScriptName: options.fontName, fileURL: nil)
+    let glyphs = try shapedGlyphs(
+        text: options.text,
+        font: font,
+        capHeightMM: options.heightMM,
+        letterSpacingMM: options.letterSpacingMM
+    )
+
+    for ornament in options.ornaments {
+        ornamentIDs[ornament.index] = ornament.identifier
+        guard let item = glyphs.first(where: { $0.index == ornament.index }) else {
+            throw UsageError(message: "В тексте нет буквы с индексом \(ornament.index).")
+        }
+        let outline = try glyphOutline(
+            glyph: item.glyph,
+            font: font,
+            capHeightMM: options.heightMM
+        )
+        ornaments[ornament.index] = defaultOrnamentPlacement(
+            outline: outline,
+            sizeMM: options.ornamentSizeMM
+        )
+    }
+
+    let project = Project(
+        text: options.text,
+        font: font,
+        shape: LetterShape(
+            capHeightMM: options.heightMM,
+            thicknessMM: options.thicknessMM,
+            roundnessMM: options.roundnessMM
+        ),
+        letterSpacingMM: options.letterSpacingMM,
+        relief: ReliefSpec(
+            mode: options.mode,
+            depthMM: options.depthMM,
+            softnessMM: options.softnessMM,
+            edgeMarginMM: options.edgeMarginMM
+        ),
+        ornaments: ornaments,
+        ornamentIDs: ornamentIDs,
+        fitToPlate: options.fitToPlate
+    )
+
+    let library = OrnamentLibrary()
+    let build = try buildWord(project) { identifier in
+        try resolveOrnament(identifier, library: library)
+    }
+
+    let directory = options.output.deletingLastPathComponent()
+    if !directory.path.isEmpty {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    try writeSTL(build.mesh, to: options.output)
+
+    print(String(
+        format: "Готово: %@ — букв %d, треугольников %d, вершин %d, объём %.1f мм³",
+        options.output.path,
+        build.letterMeshes.count,
+        build.stats.triangleCount,
+        build.stats.vertexCount,
+        build.stats.volumeMM3
+    ))
+    print(String(
+        format: "Габариты: %.2f × %.2f × %.2f мм (z от %.2f до %.2f), замкнуто: %@",
+        build.stats.bounds.max.x - build.stats.bounds.min.x,
+        build.stats.bounds.max.y - build.stats.bounds.min.y,
+        build.stats.bounds.max.z - build.stats.bounds.min.z,
+        build.stats.bounds.min.z,
+        build.stats.bounds.max.z,
+        build.stats.isClosed ? "да" : "нет"
+    ))
+    print(String(
+        format: "Раскладка: %d букв, ширина %.2f мм, масштаб %.4f",
+        build.layout.letters.count,
+        build.layout.bounds.width,
+        build.layout.scale
+    ))
+    if !ornamentIDs.isEmpty {
+        let list = ornamentIDs.keys.sorted().map { "\($0)" }.joined(separator: ", ")
+        print("Орнаменты на буквах: \(list)")
+    }
+}
+
 // MARK: - Точка входа
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -348,6 +574,8 @@ do {
         try runLetter(Array(arguments.dropFirst()))
     case "ornament":
         try runOrnament(Array(arguments.dropFirst()))
+    case "word":
+        try runWord(Array(arguments.dropFirst()))
     case "--help", "-h", "help":
         print(usage)
     default:
