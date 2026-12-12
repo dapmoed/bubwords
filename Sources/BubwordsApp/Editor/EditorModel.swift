@@ -501,7 +501,14 @@ public final class EditorModel {
 
     /// Загружает проект из файла документа.
     public func load(document: ProjectDocument) {
-        update { $0 = document.project }
+        update { project in
+            project = document.project
+            // Приложение работает с одной буквой: в старых проектах со словом
+            // берём первую букву.
+            if let character = project.text.first, !character.isWhitespace {
+                project.text = String(character)
+            }
+        }
     }
 
     /// Регистрирует шрифт из файла и добавляет его в список.
