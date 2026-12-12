@@ -169,10 +169,15 @@ private func applyRelief(
     case .emboss:
         // Ступени поднимаются над поверхностью буквы: каждая ступень —
         // полоса между двумя сдвинутыми копиями тела.
+        //
+        // Полосы перекрываются и заходят под поверхность тела: иначе
+        // границы ступеней совпадают точно, булева операция оставляет
+        // «двойную стенку» из двух совпадающих граней, и экспортированное
+        // тело перестаёт быть замкнутым (Bambu Studio: `manifold = no`).
         var reliefSolid: Manifold<Vec3>?
-        var lowerShift = 0.0
         for index in 1...stepCount {
             let upperShift = step * Double(index)
+            let lowerShift = step * Double(index - 1) - reliefOverlapMM
             let band = body
                 .translate(Vec3(x: 0, y: 0, z: upperShift))
                 .boolean(.difference, with: body.translate(Vec3(x: 0, y: 0, z: lowerShift)))
@@ -181,7 +186,6 @@ private func applyRelief(
             let inset = relief.softnessMM * (1 - upperShift / depth)
             let piece = band.boolean(.intersection, with: prism(eroded(inset)))
             reliefSolid = reliefSolid.map { $0.boolean(.union, with: piece) } ?? piece
-            lowerShift = upperShift
         }
         guard let reliefSolid else { return body }
         return body.boolean(.union, with: reliefSolid)
@@ -189,10 +193,14 @@ private func applyRelief(
     case .deboss:
         // Ступени вырезаются вглубь тела: полоса между двумя сдвинутыми
         // вниз копиями тела.
+        //
+        // Полосы перекрываются, а верхняя ступень выходит над поверхность
+        // тела — по той же причине, что и в выпуклом рельефе: точно
+        // совпадающие грани дают «двойную стенку» и незамкнутое тело.
         var cut: Manifold<Vec3>?
-        var lowerShift = 0.0
         for index in 1...stepCount {
-            let upperShift = step * Double(index)
+            let upperShift = step * Double(index) + reliefOverlapMM
+            let lowerShift = step * Double(index - 1)
             let band = body
                 .translate(Vec3(x: 0, y: 0, z: -depth + upperShift))
                 .boolean(.difference, with: body.translate(Vec3(x: 0, y: 0, z: -depth + lowerShift)))
@@ -201,12 +209,21 @@ private func applyRelief(
             let inset = relief.softnessMM * upperShift / depth
             let piece = band.boolean(.intersection, with: prism(eroded(inset)))
             cut = cut.map { $0.boolean(.union, with: piece) } ?? piece
-            lowerShift = upperShift
         }
         guard let cut else { return body }
         return body.boolean(.difference, with: cut)
     }
 }
+
+/// Перекрытие соседних ступеней рельефа, мм.
+///
+/// Ступени рельефа строятся как полосы между сдвинутыми копиями тела.
+/// Если границы соседних полос совпадают точно, булева операция объединяет
+/// две грани, лежащие одна на другой: в меше остаётся «двойная стенка» с
+/// нулевой толщиной, и после сварки вершин ребро оказывается общим для
+/// четырёх граней — тело перестаёт быть замкнутым (Bambu Studio:
+/// `manifold = no`). Перекрытие в полсанни-миллиметра убирает совпадение.
+private let reliefOverlapMM = 0.05
 
 /// Число ступеней, приближающих наклон боковых стенок рельефа.
 ///

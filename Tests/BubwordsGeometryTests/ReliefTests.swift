@@ -477,4 +477,43 @@ final class ReliefTests: XCTestCase {
             "Тело с рельефом не должно уходить ниже стола"
         )
     }
+
+    /// Соседние ступени рельефа не должны делить одну грань.
+    ///
+    /// Если границы ступеней совпадают точно, булева операция объединяет две
+    /// грани, лежащие одна на другой: в меше остаётся «двойная стенка» с
+    /// нулевой толщиной, и после сварки вершин ребро оказывается общим для
+    /// четырёх граней. Такое тело Bambu Studio помечает `manifold = no`.
+    func testReliefStepsDoNotShareCoincidentFaces() throws {
+        for mode in [ReliefSpec.Mode.emboss, ReliefSpec.Mode.deboss] {
+            let body = ReliefFixtures.domeBody
+            let relief = ReliefSpec(mode: mode, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
+            let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 18)
+
+            let footprint = try ornamentFootprint(
+                outline: ReliefFixtures.outline,
+                ornament: ReliefFixtures.disc(radius: 9),
+                placement: placement,
+                relief: relief
+            )
+            let result = try applyRelief(
+                body: body,
+                footprint: footprint,
+                thicknessMM: ReliefFixtures.thickness,
+                relief: relief
+            )
+
+            let stats = solidStats(result)
+            XCTAssertTrue(
+                stats.isClosed,
+                "Тело с рельефом (режим \(mode)) должно быть замкнутым: у ступеней не должно быть совпадающих граней"
+            )
+            XCTAssertEqual(
+                stats.bounds.min.z,
+                0,
+                accuracy: 0.001,
+                "Низ тела с рельефом (режим \(mode)) должен остаться на столе"
+            )
+        }
+    }
 }
