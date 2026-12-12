@@ -21,6 +21,9 @@ public typealias ReliefSpec = BubwordsCore.ReliefSpec
 /// Орнамент переносится в `placement` (масштаб, поворот, зеркалирование),
 /// после чего обрезается областью `letter.offset(amount: -edgeMarginMM)` —
 /// то есть отступом от края буквы на `edgeMarginMM` миллиметров.
+///
+/// - Throws: `GeometryError.emptyOutline`, если орнамент не пересекается с
+///   буквой — след пуст, наносить рельеф не по чему.
 public func ornamentFootprint(
     outline: GlyphOutline,
     ornament: OrnamentShape,
@@ -65,7 +68,17 @@ public func ornamentFootprint(
         ? letter.offset(amount: -relief.edgeMarginMM)
         : letter
 
-    return ornamentSection.boolean(.intersection, with: inner)
+    let footprint = ornamentSection.boolean(.intersection, with: inner)
+
+    // Пустой след — орнамент не попал на букву (или попал только на край,
+    // срезанный отступом). Дальше по пустому сечению строится вырожденное
+    // тело, и Manifold сообщил бы о нём «не Manifold». Поэтому пустой след
+    // отсекается здесь, с понятной ошибкой.
+    guard !footprint.isEmpty else {
+        throw GeometryError.emptyOutline
+    }
+
+    return footprint
 }
 
 /// Наносит рельеф на тело буквы.
@@ -79,6 +92,8 @@ public func ornamentFootprint(
 /// нет вертикальных стенок — края получаются мягкими. Сужение задаётся
 /// ступенями (по умолчанию четыре), каждая ступень — отдельная булева
 /// операция, поэтому число ступеней напрямую влияет на время построения.
+///
+/// - Throws: `GeometryError.emptyOutline`, если след орнамента пуст.
 public func applyRelief(
     body: TriangleMesh,
     footprint: CrossSection<Vec2>,
@@ -90,6 +105,12 @@ public func applyRelief(
     }
     guard relief.softnessMM >= 0 else {
         throw GeometryError.invalidParameters("Смягчение рельефа не может быть отрицательным")
+    }
+
+    // Пустой след орнамента: строить нечего. Без этой проверки вырожденное
+    // тело давало бы «не Manifold» вместо понятной ошибки.
+    guard !footprint.isEmpty else {
+        throw GeometryError.emptyOutline
     }
 
     let solid = try manifold(from: body)

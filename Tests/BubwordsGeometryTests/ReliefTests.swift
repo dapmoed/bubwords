@@ -404,6 +404,52 @@ final class ReliefTests: XCTestCase {
         )
     }
 
+    // MARK: - Пустой след орнамента
+
+    func testEmptyFootprintIsReportedClearly() throws {
+        let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
+        // Орнамент целиком вне буквы — след должен оказаться пустым.
+        let placement = ReliefFixtures.placement(at: Vec2(x: 500, y: 500), sizeMM: 18)
+
+        XCTAssertThrowsError(
+            try ornamentFootprint(
+                outline: ReliefFixtures.outline,
+                ornament: ReliefFixtures.disc(radius: 9),
+                placement: placement,
+                relief: relief
+            ),
+            "Орнамент без пересечения с буквой должен давать ошибку"
+        ) { error in
+            XCTAssertEqual(
+                error as? GeometryError,
+                .emptyOutline,
+                "Пустой след орнамента должен сообщаться как пустой контур, а не «не Manifold»"
+            )
+        }
+    }
+
+    func testReliefOnEmptyFootprintIsReportedClearly() throws {
+        let body = ReliefFixtures.domeBody
+        let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
+        let footprint = CrossSection<Vec2>(polygons: [], fillRule: .nonZero)
+
+        XCTAssertThrowsError(
+            try applyRelief(
+                body: body,
+                footprint: footprint,
+                thicknessMM: ReliefFixtures.thickness,
+                relief: relief
+            ),
+            "Рельеф по пустому следу должен давать ошибку"
+        ) { error in
+            XCTAssertEqual(
+                error as? GeometryError,
+                .emptyOutline,
+                "Пустой след орнамента должен сообщаться как пустой контур, а не «не Manifold»"
+            )
+        }
+    }
+
     // MARK: - Замкнутость
 
     func testResultStaysClosed() throws {
