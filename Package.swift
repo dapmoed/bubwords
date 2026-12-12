@@ -16,6 +16,7 @@ let package = Package(
     targets: [
         .target(
             name: "BubwordsCore",
+            resources: [.copy("Resources/Ornaments")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(
