@@ -7,7 +7,8 @@ import BubwordsCore
 enum CenterMode: String, CaseIterable, Identifiable {
     /// Трёхмерное превью собранного тела.
     case preview3D
-    /// Вид сверху: расстановка орнаментов.
+    /// Вид сверху: расстановка орнамента.
+
     case top
 
     var id: String { rawValue }
@@ -21,8 +22,10 @@ enum CenterMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Основной экран редактора: слева слово и буквы, в центре превью,
-/// справа параметры рельефа, внизу — экспорт и предупреждения.
+/// Основной экран редактора одной буквы.
+///
+/// Слева — трёхмерное превью (основное место), справа — все настройки:
+/// буква, шрифт, форма, рельеф и орнамент.
 struct EditorView: View {
 
     /// Модель редактора.
@@ -38,85 +41,106 @@ struct EditorView: View {
     @State private var centerMode: CenterMode = .preview3D
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                WordPanel(model: model)
-                    .frame(minHeight: 300)
-                Divider()
-                LettersPanel(model: model)
-            }
-            .navigationSplitViewColumnWidth(min: 260, ideal: 290, max: 360)
-        } detail: {
+        VStack(spacing: 0) {
+            header
+            Divider()
             HSplitView {
                 VStack(spacing: 0) {
                     center
-                        .frame(minWidth: 420, minHeight: 320)
                     Divider()
                     bottomBar
                 }
-                .frame(minWidth: 480)
+                .frame(minWidth: 520, minHeight: 420)
 
-                Divider()
-
-                VSplitView {
-                    InspectorPanel(model: model)
-                        .frame(minHeight: 260)
-
-                    OrnamentBrowser(model: model)
-                        .frame(minWidth: 250, idealWidth: 280, maxWidth: 360, minHeight: 200)
-                }
-                .frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
+                settings
+                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 440)
             }
         }
-        .navigationTitle("Bubwords")
-        .toolbar {
-            ToolbarItemGroup {
-                Button {
-                    topDown.toggle()
-                } label: {
-                    Label(topDown ? "Вид 3D" : "Сверху", systemImage: topDown ? "cube" : "square.grid.3x3")
-                }
-                .help("Переключить вид превью")
-                .disabled(centerMode != .preview3D)
+    }
 
-                Button {
-                    rebuild()
-                } label: {
-                    Label("Пересобрать", systemImage: "arrow.clockwise")
+    // MARK: - Шапка
+
+    /// Компактная шапка: название, режим просмотра и пересборка.
+    ///
+    /// Системный заголовок окна скрыт (`hiddenTitleBar`), поэтому в шапке есть
+    /// свободное место под кнопки окна.
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text("Bubwords")
+                .font(.headline)
+
+            Text(letterTitle)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Picker("Вид", selection: $centerMode) {
+                ForEach(CenterMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
                 }
-                .help("Пересобрать превью")
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 200)
+
+            Spacer()
+
+            if model.isBuilding {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Сборка…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                model.rebuild()
+            } label: {
+                Label("Пересобрать", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
+            }
+            .help("Пересобрать превью")
         }
+        .padding(.leading, 78)
+        .padding(.trailing, 14)
+        .padding(.top, 26)
+        .padding(.bottom, 8)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    /// Символ редактируемой буквы.
+    private var letterTitle: String {
+        let text = model.project.text
+        guard let character = text.first else { return "—" }
+        return String(character)
     }
 
     // MARK: - Центр
 
-    /// Переключатель вида в центре экрана.
-    private var centerSwitcher: some View {
-        Picker("Вид", selection: $centerMode) {
-            ForEach(CenterMode.allCases) { mode in
-                Text(mode.title).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: 220)
-    }
-
-    /// Центр экрана: превью или вид сверху с расстановкой орнаментов.
+    /// Центр экрана: превью или вид сверху с расстановкой орнамента.
     @ViewBuilder
     private var center: some View {
-        VStack(spacing: 0) {
-            centerSwitcher
-                .padding(6)
+        switch centerMode {
+        case .preview3D:
+            Preview3DView(mesh: model.preview, topDown: $topDown)
+        case .top:
+            TopPlacementView(model: model)
+        }
+    }
 
-            switch centerMode {
-            case .preview3D:
-                Preview3DView(mesh: model.preview, topDown: topDown)
-            case .top:
-                TopPlacementView(model: model)
+    // MARK: - Настройки справа
+
+    /// Правая колонка: все настройки буквы.
+    private var settings: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                LetterPanel(model: model)
+                Divider()
+                ReliefPanel(model: model)
+                Divider()
+                OrnamentPanel(model: model)
             }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     // MARK: - Нижняя панель
@@ -137,14 +161,19 @@ struct EditorView: View {
                 }
                 .disabled(model.preview == nil)
 
-                if model.isBuilding {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Сборка…")
+                if let seconds = model.lastBuildSeconds {
+                    Text(String(format: "Собрано за %.1f с", seconds))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
+            }
+
+            if let error = model.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
 
             if !model.warnings.isEmpty {
@@ -159,7 +188,7 @@ struct EditorView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 110)
+                .frame(maxHeight: 90)
             }
         }
         .padding(12)
@@ -167,16 +196,12 @@ struct EditorView: View {
 
     // MARK: - Действия
 
-    /// Пересобирает превью.
-    private func rebuild() {
-        model.rebuild()
-    }
-
-    /// Экспорт тела в выбранный формат.
+    /// Экспортирует тело в выбранный формат.
     private func export() {
         let panel = NSSavePanel()
         panel.title = "Экспорт модели"
-        panel.nameFieldStringValue = "\(model.project.text.isEmpty ? "bubwords" : model.project.text).\(exportFormat.fileExtension)"
+        let letter = model.project.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        panel.nameFieldStringValue = "\(letter.isEmpty ? "bubwords" : letter).\(exportFormat.fileExtension)"
         panel.allowedContentTypes = exportFormat.contentTypes
 
         guard panel.runModal() == .OK, let url = panel.url else { return }

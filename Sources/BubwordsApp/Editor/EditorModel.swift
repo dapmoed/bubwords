@@ -89,6 +89,9 @@ public final class EditorModel {
     /// Идёт ли сборка в фоне.
     public private(set) var isBuilding = false
 
+    /// Время последней сборки, секунды (nil — сборки ещё не было).
+    public private(set) var lastBuildSeconds: Double?
+
     /// Текст последней ошибки сборки (пусто — ошибок нет).
     public private(set) var lastError: String?
 
@@ -97,9 +100,10 @@ public final class EditorModel {
 
     /// Выбранная буква: индекс символа в исходном тексте.
     ///
+    /// Приложение работает с одной буквой, поэтому индекс всегда равен нулю.
     /// Выбор не входит в проект, поэтому он не сохраняется в файле и не
     /// запускает пересборку.
-    public var selectedLetterIndex: Int?
+    public var selectedLetterIndex: Int? = 0
 
     /// Контуры букв в локальной системе координат буквы (без масштаба стола).
     ///
@@ -169,11 +173,25 @@ public final class EditorModel {
     /// Проект по умолчанию: кириллический шрифт и короткое слово.
     public static var defaultProject: Project {
         Project(
-            text: "ТЕСТ",
-            font: FontRef(postScriptName: "Arial-BoldMT"),
-            shape: LetterShape(capHeightMM: 70, thicknessMM: 22, roundnessMM: 8),
-            letterSpacingMM: 1
+            text: "Б",
+            font: FontRef(postScriptName: BundledFonts.comfortaaBold),
+            shape: LetterShape(
+                capHeightMM: 70,
+                thicknessMM: 26,
+                roundnessMM: 12,
+                strokeExpansionMM: 4
+            ),
+            letterSpacingMM: 0
         )
+    }
+
+    /// Индекс единственной буквы, с которой работает приложение.
+    public static let letterIndex = 0
+
+    /// Задаёт символ буквы: приложение работает с одной буквой за раз.
+    public func setLetter(_ character: Character) {
+        guard !character.isWhitespace else { return }
+        update { $0.text = String(character) }
     }
 
     // MARK: - Правки
@@ -227,6 +245,8 @@ public final class EditorModel {
             )
         }
 
+        let started = ContinuousClock.now
+
         buildTask = Task { @MainActor [weak self] in
             let outcome = await scheduled.value
             // Сборка могла быть отменена (результат — nil) или устареть.
@@ -234,7 +254,10 @@ public final class EditorModel {
             guard let outcome, let self else { return }
             guard generation == self.buildGeneration else { return }
 
-            self.apply(outcome)
+            let duration = started.duration(to: .now)
+            let seconds = Double(duration.components.seconds)
+                + Double(duration.components.attoseconds) / 1e18
+            self.apply(outcome, seconds: seconds)
         }
     }
 
@@ -265,7 +288,24 @@ public final class EditorModel {
 
         guard let outline = letterOutlines[letterIndex],
               let shape = try? ornamentLibrary.shape(id: identifier) else { return nil }
-        return defaultPlacement(for: outline, ornament: shape)
+        return initialPlacement(for: outline, ornament: shape)
+    }
+
+    /// Начальное положение орнамента: по умолчанию — на самой толстой части
+    /// буквы, а не в середине её габаритов (там может быть пустота).
+    private func initialPlacement(
+        for outline: GlyphOutline,
+        ornament: OrnamentShape
+    ) -> OrnamentPlacement {
+        let base = defaultPlacement(for: outline, ornament: ornament)
+        guard let point = deepestPoint(in: outline) else { return base }
+
+        var placement = base
+        placement.center = Vec2(
+            x: point.x - outline.bounds.center.x,
+            y: point.y - outline.bounds.center.y
+        )
+        return placement
     }
 
     /// Форма орнамента на букве с учётом поворота и зеркала.
@@ -298,7 +338,7 @@ public final class EditorModel {
             return
         }
 
-        let placement = defaultPlacement(for: outline, ornament: shape)
+        let placement = initialPlacement(for: outline, ornament: shape)
         update { project in
             project.setOrnament(letterIndex: letterIndex, id: id, placement: placement)
         }
@@ -385,6 +425,7 @@ public final class EditorModel {
             project.font.postScriptName,
             project.font.fileURL?.path ?? "",
             String(project.shape.capHeightMM),
+            String(project.shape.strokeExpansionMM),
             String(project.letterSpacingMM)
         ].joined(separator: "|")
 
@@ -401,11 +442,19 @@ public final class EditorModel {
             letterSpacingMM: project.letterSpacingMM
         ) {
             for item in glyphs where !item.character.isWhitespace {
-                guard let outline = try? glyphOutline(
+                guard var outline = try? glyphOutline(
                     glyph: item.glyph,
                     font: project.font,
                     capHeightMM: project.shape.capHeightMM
                 ) else { continue }
+                // Контур показывается с расширением штриха — так вид сверху
+                // совпадает с настоящим телом буквы.
+                if project.shape.strokeExpansionMM > 0 {
+                    outline = (try? expandedOutline(
+                        outline,
+                        by: project.shape.strokeExpansionMM
+                    )) ?? outline
+                }
                 outlines[item.index] = outline
                 origins[item.index] = item.origin
             }
@@ -495,7 +544,7 @@ public final class EditorModel {
     }
 
     /// Публикация результата сборки.
-    private func apply(_ outcome: BuildOutcome) {
+    private func apply(_ outcome: BuildOutcome, seconds: Double) {
         switch outcome {
         case .success(let mesh, let warnings):
             preview = mesh
@@ -504,6 +553,7 @@ public final class EditorModel {
         case .failure(let message):
             lastError = message
         }
+        lastBuildSeconds = seconds
         isBuilding = false
     }
 

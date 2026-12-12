@@ -15,7 +15,7 @@ struct Preview3DView: View {
     let mesh: TriangleMesh?
 
     /// Вид сверху вместо трёхмерного.
-    var topDown: Bool = false
+    @Binding var topDown: Bool
 
     /// Сцена превью.
     @StateObject private var scene = PreviewScene()
@@ -51,6 +51,17 @@ struct Preview3DView: View {
     /// Кнопки управления видом.
     private var controls: some View {
         HStack(spacing: 8) {
+            Button {
+                topDown.toggle()
+            } label: {
+                Label(
+                    topDown ? "Вид 3D" : "Сверху",
+                    systemImage: topDown ? "cube" : "square.grid.3x3"
+                )
+                .labelStyle(.iconOnly)
+            }
+            .help("Переключить вид превью")
+
             Button {
                 scene.resetView()
             } label: {

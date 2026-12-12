@@ -32,6 +32,8 @@ APP="$BUILD_DIR/Bubwords.app"
 CONTENTS="$APP/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
+ICON_SOURCE="$ROOT/Resources/AppIcon.icns"
+ICON_NAME="AppIcon"
 INFO_PLIST="$CONTENTS/Info.plist"
 
 BUNDLE_ID="ru.bubwords.app"
@@ -111,6 +113,9 @@ chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 # то есть в Contents/Resources.
 cp -R "$RESOURCE_BUNDLE_SOURCE" "$RESOURCES_DIR/$RESOURCE_BUNDLE_NAME"
 
+# Иконка приложения.
+cp "$ICON_SOURCE" "$RESOURCES_DIR/$ICON_NAME"
+
 # Info.plist.
 say "Запись $INFO_PLIST…"
 cat > "$INFO_PLIST" <<PLIST
@@ -137,7 +142,7 @@ cat > "$INFO_PLIST" <<PLIST
     <key>CFBundleVersion</key>
     <string>$BUNDLE_BUILD</string>
     <key>CFBundleIconFile</key>
-    <string></string>
+    <string>$ICON_NAME</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -243,6 +248,7 @@ PLIST
 plutil -lint "$INFO_PLIST" > /dev/null || fail "Info.plist не разбирается (plutil -lint не прошёл)"
 [ -x "$MACOS_DIR/$EXECUTABLE_NAME" ] || fail "исполняемый файл не исполняемый: $MACOS_DIR/$EXECUTABLE_NAME"
 [ -d "$RESOURCES_DIR/$RESOURCE_BUNDLE_NAME" ] || fail "нет бандла ресурсов: $RESOURCES_DIR/$RESOURCE_BUNDLE_NAME"
+[ -f "$RESOURCES_DIR/$ICON_NAME" ] || fail "нет иконки приложения: $RESOURCES_DIR/$ICON_NAME"
 
 # Локальная подпись ad-hoc — по желанию. Без неё бандл тоже запускается
 # (исполняемый файл уже подписан линкером), но подпись делает бандл

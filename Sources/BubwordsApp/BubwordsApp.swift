@@ -8,17 +8,28 @@ import BubwordsCore
 struct BubwordsApp: App {
 
     /// Модель редактора.
-    @State private var model = EditorModel()
+    @State private var model: EditorModel
+
+    init() {
+        // Встроенный шрифт регистрируется до создания модели: контуры буквы
+        // строятся сразу, и шрифт должен быть уже доступен CoreText.
+        BundledFonts.registerAll()
+        _model = State(initialValue: EditorModel())
+    }
 
     var body: some Scene {
         WindowGroup {
             EditorView(model: model)
-                .frame(minWidth: 1100, minHeight: 700)
                 .task {
                     // Первая сборка — сразу при открытии окна.
                     model.rebuild()
                 }
         }
+        .defaultSize(width: 1280, height: 820)
+        .windowResizability(.contentMinSize)
+        // Системный заголовок окна скрыт: у редактора своя компактная шапка,
+        // а заголовок SwiftUI дублировал её и оставлял пустую полосу.
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Открыть проект…") {
