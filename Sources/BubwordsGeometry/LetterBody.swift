@@ -39,12 +39,14 @@ public func letterSection(
     return CrossSection<Vec2>(polygons: polygons, fillRule: fillRule)
 }
 
-/// Тело буквы со скруглением верхней кромки.
+/// Тело буквы — «надутый» штрих: в сечении поперёк штриха окружность,
+/// срезанная плоскостью стола (усечённый круг).
 ///
-/// Метод — «уровневое множество» (`Manifold.levelSet`) с точной функцией
-/// расстояния до контура буквы (см. `docs/spike-rounding.md`, раздел 4).
-/// Знак функции в Manifold положительный ВНУТРИ тела; низ тела остаётся
-/// плоским на z = 0, `smoothOut` не применяется.
+/// Метод — «уровневое множество» (`Manifold.levelSet`) по полю штриха
+/// (см. `StrokeField`): поле знакового расстояния до контура глифа даёт
+/// поперечную координату сечения, а локальная полуширина штриха — радиус
+/// окружности. Знак функции в Manifold положительный ВНУТРИ тела; низ тела
+/// остаётся плоским на z = 0, `smoothOut` не применяется.
 ///
 /// - Parameters:
 ///   - outline: контур буквы;
@@ -65,17 +67,11 @@ public func makeLetterBody(
         throw GeometryError.emptyOutline
     }
 
-    let solid: Manifold<Vec3>
-    if shape.roundnessMM == 0 {
-        // Без скругления — точная призма: объём равен площади сечения × толщине.
-        solid = section.extrude(height: shape.thicknessMM)
-    } else {
-        solid = try levelSetBody(
-            outline: outline,
-            shape: shape,
-            edgeLengthMM: levelSetEdgeLengthMM
-        )
-    }
+    let solid = try levelSetBody(
+        outline: outline,
+        shape: shape,
+        edgeLengthMM: levelSetEdgeLengthMM
+    )
 
     guard solid.status == nil else {
         throw GeometryError.notManifold
@@ -115,126 +111,189 @@ private func snapBottom(_ vertices: [Vec3]) -> [Vec3] {
 private let bottomSnapMM = 0.01
 
 
+// MARK: - Профиль буквы
+
+/// Профиль буквы: поле штриха и параметры сечения.
+///
+/// Хранит всё, из чего складывается форма тела: поле штриха (знаковое
+/// расстояние до контура и локальная полуширина), высоту буквы и расширение
+/// штриха. По этим данным сечение штриха — окружность, срезанная плоскостью
+/// стола (усечённый круг).
+struct LetterProfile {
+
+    /// Поле штриха буквы.
+    let field: StrokeField
+    /// Высота буквы над столом, мм.
+    let thicknessMM: Double
+    /// Расширение штриха, мм.
+    let expansionMM: Double
+    /// Нижняя граница локальной полуширины штриха, мм.
+    let minHalfWidthMM: Double
+
+    init(outline: GlyphOutline, shape: LetterShape) {
+        thicknessMM = shape.thicknessMM
+        expansionMM = shape.strokeExpansionMM
+        field = StrokeField.build(
+            contours: outline.contours,
+            bounds: outline.bounds,
+            margin: shape.strokeExpansionMM + shape.thicknessMM / 2 + fieldMarginMM,
+            spacing: fieldSpacingMM
+        )
+        // Слишком тонкие края (шум поля расстояния) не должны раздувать штрих
+        // в шар: полуширина ограничена снизу долей самой толстой части буквы.
+        minHalfWidthMM = max(field.maxHalfWidth * minHalfWidthShare, 0.2)
+    }
+
+    /// Сечение штриха в точке плана: окружность и поперечная координата.
+    ///
+    /// Поперечная координата — расстояние от медиальной оси штриха. Внутри
+    /// буквы оно равно разности полуширины и расстояния до контура, за её
+    /// пределами — сумме (расстояние до контура берётся со знаком минус).
+    func section(at point: Vec2) -> (profile: TubeProfile, lateral: Double) {
+        let sample = field.sample(point.x, point.y)
+        let halfWidth = max(sample.halfWidth, minHalfWidthMM)
+        let profile = TubeProfile(heightMM: thicknessMM, halfWidthMM: halfWidth + expansionMM)
+        return (profile, halfWidth - sample.distance)
+    }
+
+    /// Высота верхней поверхности буквы в точке плана, мм.
+    func topHeight(at point: Vec2) -> Double {
+        let section = section(at: point)
+        return section.profile.height(lateral: section.lateral)
+    }
+
+    /// Наибольший выход тела за контур глифа, мм.
+    ///
+    /// Тело шире своего основания: окружность сечения выходит за край штриха
+    /// на величину `radius − halfWidth`. Этот выступ — «надутость» буквы.
+    var maxBulgeMM: Double {
+        var bulge = 0.0
+        for value in field.halfWidth {
+            let halfWidth = max(value, minHalfWidthMM)
+            let profile = TubeProfile(heightMM: thicknessMM, halfWidthMM: halfWidth + expansionMM)
+            bulge = max(bulge, profile.radiusMM - halfWidth)
+        }
+        return bulge
+    }
+}
+
 // MARK: - Тело уровневого множества
 
-/// Тело буквы как изо-поверхность знаковой функции расстояния.
+/// Тело буквы как изо-поверхность знаковой функции штриха.
 ///
-/// Форма — «надутая» подушка: у края буквы тело тонкое, к середине самой
-/// толстой части оно поднимается до полной высоты. Плоской верхней площадки
-/// нет: поверхность идёт дугой от края к вершине.
+/// Форма — «надутый» штрих. В сечении поперёк штриха получается окружность,
+/// срезанная плоскостью стола (усечённый круг): плоское основание на столе и
+/// круглая дуга сверху и по бокам. Прямых вертикальных стенок нет.
+///
+/// Окружность сечения проходит через край основания штриха и касается верха
+/// буквы, поэтому её радиус и высота центра однозначно задаются высотой
+/// буквы и полушириной штриха (см. `TubeProfile`).
 private func levelSetBody(
     outline: GlyphOutline,
     shape: LetterShape,
     edgeLengthMM: Double = 0.5
 ) throws -> Manifold<Vec3> {
-    let thickness = shape.thicknessMM
-    let expansion = shape.strokeExpansionMM
+    let profile = LetterProfile(outline: outline, shape: shape)
 
-    // Радиус купола — половина ширины самой толстой части буквы. Он же
-    // определяет, где заканчивается подъём и начинается вершина.
-    let profile = domeProfile(outline: outline, shape: shape)
-    let radius = profile.radiusMM
+    // Тело выходит за контур глифа: окружность сечения шире своего
+    // основания. Этот выступ («надутость») задаёт запас габаритов сетки.
+    let margin = profile.maxBulgeMM + gridMarginMM
 
-    // Быстрое расстояние должно быть точным до радиуса купола: иначе профиль
-    // обрезается и на самой толстой части буквы появляется плоская площадка.
-    let cell = max(16.0, radius + 6.0)
-    let distance = ContourDistance(
-        contours: outline.contours,
-        cell: cell,
-        maxDistance: min(radius + 1.0, cell)
-    )
-
-    // Тело не должно касаться границ сетки: запас 1,5 мм по XY и по 1 мм по Z.
-    // Расширение штриха добавляется к габаритам контура.
+    // Тело не должно касаться границ сетки: запас по XY и по 1 мм по Z.
     let bounds = (
         min: Vec3(
-            x: outline.bounds.min.x - expansion - 1.5,
-            y: outline.bounds.min.y - expansion - 1.5,
+            x: outline.bounds.min.x - margin,
+            y: outline.bounds.min.y - margin,
             z: -1.0
         ),
         max: Vec3(
-            x: outline.bounds.max.x + expansion + 1.5,
-            y: outline.bounds.max.y + expansion + 1.5,
-            z: thickness + 1.0
+            x: outline.bounds.max.x + margin,
+            y: outline.bounds.max.y + margin,
+            z: shape.thicknessMM + 1.0
         )
     )
 
     return Manifold<Vec3>.levelSet(bounds: bounds, edgeLength: edgeLengthMM) { point in
         // В Manifold знак положительный ВНУТРИ тела (иначе получается коробка
         // с выемкой вместо тела).
-        //
-        // Расширение штриха сдвигает границу тела наружу: к расстоянию до
-        // контура добавляется `expansion`, поэтому тело становится массивнее,
-        // а профиль верха отсчитывается уже от новой границы.
-        let d = distance.distance(point.x, point.y) + expansion
-        let cap = profile.height(distance: d)
-        return min(d, min(point.z, cap - point.z))
+        let section = profile.section(at: Vec2(x: point.x, y: point.y))
+        let radius = section.profile.radiusMM
+
+        let inside = radius * radius
+            - section.lateral * section.lateral
+            - (point.z - section.profile.centerMM) * (point.z - section.profile.centerMM)
+
+        // Стол режет окружность снизу: тело стоит на плоскости z = 0.
+        return min(inside, point.z)
     }
 }
 
-/// Профиль верха буквы: купол вместо плоской площадки.
+/// Профиль сечения штриха: окружность, срезанная плоскостью стола.
 ///
-/// Высота поверхности в точке зависит от расстояния до края буквы: у самого
-/// края она равна высоте стенки, а в середине самой толстой части буквы —
-/// полной высоте. Переход плавный, без прямых участков.
-///
-/// - Parameters:
-///   - radiusMM: половина ширины самой толстой части буквы, мм;
-///   - heightMM: полная высота буквы, мм;
-///   - fullness: полнота купола: 1 — острая «палатка», 2 — круглая дуга,
-///     больше — ещё полнее.
-struct DomeProfile {
-    /// Радиус купола, мм.
+/// Окружность проходит через край основания штриха (полуширина `halfWidthMM`)
+/// и касается верха буквы (высота `heightMM`). Отсюда её радиус и высота
+/// центра: окружность срезана плоскостью стола — это и есть усечённый круг.
+struct TubeProfile {
+    /// Радиус окружности сечения, мм.
     let radiusMM: Double
-    /// Полная высота буквы, мм.
-    let heightMM: Double
-    /// Полнота купола.
-    let fullness: Double
+    /// Высота центра окружности над столом, мм.
+    let centerMM: Double
 
-    /// Доля высоты, занятая вертикальной стенкой у края буквы.
-    ///
-    /// Стенка нужна, чтобы край буквы не сходился в ноль толщины: такой край
-    /// печатается плохо.
-    static let wallFraction = 0.1
-
-    /// Высота верхней поверхности в точке на расстоянии `d` от края.
-    func height(distance d: Double) -> Double {
-        let wall = heightMM * DomeProfile.wallFraction
-        let t = min(max(d, 0) / max(radiusMM, 0.001), 1)
-        let dome = 1 - pow(1 - t, fullness)
-        return wall + (heightMM - wall) * dome
+    init(heightMM: Double, halfWidthMM: Double) {
+        let height = max(heightMM, 0.001)
+        let half = max(halfWidthMM, 0.001)
+        radiusMM = (height * height + half * half) / (2 * height)
+        centerMM = height - radiusMM
     }
 
-    /// Полнота купола по параметру «скругление» модели.
-    ///
-    /// Раньше этот параметр задавал радиус скругления верхней кромки; теперь
-    /// он задаёт полноту купола: 0 — острая «палатка», 8 — круглая дуга,
-    /// больше — ещё полнее и круглее.
-    static func fullness(from roundnessMM: Double) -> Double {
-        1 + max(roundnessMM, 0) / 8
+    /// Высота верхней поверхности штриха на расстоянии `lateral` от
+    /// медиальной оси, мм.
+    func height(lateral: Double) -> Double {
+        let squared = radiusMM * radiusMM - lateral * lateral
+        guard squared > 0 else { return 0 }
+        return centerMM + squared.squareRoot()
     }
 }
 
-/// Профиль верха буквы для её контура и параметров.
+/// Шаг сетки поля штриха, мм.
 ///
-/// Радиус купола — половина ширины самой толстой части буквы (с учётом
-/// расширения штриха).
-func domeProfile(outline: GlyphOutline, shape: LetterShape) -> DomeProfile {
+/// Поле должно быть мельче шага уровневого множества: иначе огранка тела
+/// повторит сетку поля.
+private let fieldSpacingMM = 0.35
+
+/// Запас сетки поля за габариты глифа, мм.
+private let fieldMarginMM = 2.0
+
+/// Запас габаритов сетки уровневого множества за контур глифа, мм.
+private let gridMarginMM = 1.5
+
+/// Доля самой толстой части буквы, ниже которой полуширину штриха не
+/// опускаем: края штриха не должны превращаться в шар.
+private let minHalfWidthShare = 0.15
+
+/// Выступ тела буквы за её контур, мм.
+///
+/// Тело шире контура шрифта: окружность сечения выходит за край штриха. Этот
+/// выступ («надутость») нужно учитывать при вписывании слова в стол: тела
+/// букв выходят за контуры глифов.
+///
+/// Оценка берётся по самой толстой части буквы: у неё выступ минимальный, а у
+/// более тоньких штрихов он больше — на сколько, зависит от шрифта.
+func bodyBulgeMM(outline: GlyphOutline, shape: LetterShape) -> Double {
     let probe = ContourDistance(contours: outline.contours)
-    let inradius = maxInradius(probe, bounds: outline.bounds)
-    return DomeProfile(
-        radiusMM: max(inradius + shape.strokeExpansionMM, 0.5),
+    let halfWidth = maxInradius(probe, bounds: outline.bounds)
+    let profile = TubeProfile(
         heightMM: shape.thicknessMM,
-        fullness: DomeProfile.fullness(from: shape.roundnessMM)
+        halfWidthMM: halfWidth + shape.strokeExpansionMM
     )
+    return max(0, profile.radiusMM - halfWidth)
 }
 
 /// Наибольшее расстояние от внутренности буквы до её контура, мм.
 ///
-/// Это половина ширины самой толстой части буквы: она определяет радиус
-/// купола. Расстояние считается точно (по всем отрезкам контура), поэтому
-/// результат не зависит от сетки поиска.
-private func maxInradius(
+/// Это половина ширины самой толстой части буквы: расстояние считается точно
+/// (по всем отрезкам контура), поэтому результат не зависит от сетки поиска.
+func maxInradius(
     _ distance: ContourDistance,
     bounds: Rect2,
     stepMM: Double = 0.4
@@ -261,9 +320,6 @@ private func validate(_ shape: LetterShape) throws {
     }
     guard shape.thicknessMM > 0 else {
         throw GeometryError.invalidParameters("Толщина должна быть положительной")
-    }
-    guard shape.roundnessMM >= 0 else {
-        throw GeometryError.invalidParameters("Радиус скругления не может быть отрицательным")
     }
     guard shape.strokeExpansionMM >= 0 else {
         throw GeometryError.invalidParameters("Расширение штриха не может быть отрицательным")

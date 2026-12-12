@@ -157,7 +157,7 @@ final class WordLayoutTests: XCTestCase {
         let model = Project(
             text: "СЛОВО",
             font: WordLayoutTests.font,
-            shape: LetterShape(capHeightMM: 70, thicknessMM: 22, roundnessMM: 8),
+            shape: LetterShape(capHeightMM: 70, thicknessMM: 22),
             letterSpacingMM: 5,
             relief: ReliefSpec(mode: .deboss, depthMM: 3),
             ornaments: [0: OrnamentPlacement(center: Vec2(x: 1, y: 2), sizeMM: 20)],

@@ -203,6 +203,34 @@ final class WordBuilderTests: XCTestCase {
         )
     }
 
+    // MARK: - Ключ кэша
+
+    func testCacheKeyDescriptionIsFormed() throws {
+        // Ключ кэша собирается строкой формата: если число подстановок
+        // разойдётся с числом аргументов, `String(format:)` читает мусор из
+        // стека и приложение падает. Тест ловит это на сборке.
+        let key = LetterCacheKey(
+            character: "Б",
+            fontName: "Comfortaa-Bold",
+            fontPath: "",
+            capHeightMM: 70,
+            thicknessMM: 13,
+            strokeExpansionMM: 4,
+            bottomChamferMM: 0,
+            ornamentID: nil,
+            ornamentPlacement: nil,
+            relief: ReliefSpec(),
+            quality: .preview,
+            origin: Vec2(x: 1, y: 2)
+        )
+
+        let description = key.description
+        XCTAssertTrue(description.contains("char=Б"), "Ключ должен содержать символ")
+        XCTAssertTrue(description.contains("Comfortaa-Bold"), "Ключ должен содержать шрифт")
+        XCTAssertTrue(description.contains("shape=70.0000,13.0000,4.0000,0.0000"), "Ключ должен содержать форму")
+        XCTAssertTrue(description.contains("xy=1.0000,2.0000"), "Ключ должен содержать положение")
+    }
+
     // MARK: - Габариты слова
 
     func testWordBoundsFitPlate() throws {
@@ -213,7 +241,12 @@ final class WordBuilderTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(build.stats.bounds.min.y, -128, "Слово должно помещаться в стол по Y")
         XCTAssertLessThanOrEqual(build.stats.bounds.max.y, 128, "Слово должно помещаться в стол по Y")
         XCTAssertEqual(build.stats.bounds.min.z, 0, accuracy: 0.01, "Низ букв должен лежать на столе")
-        XCTAssertEqual(build.stats.bounds.max.z, 22, accuracy: 0.01, "Высота букв равна толщине")
+        XCTAssertEqual(
+            build.stats.bounds.max.z,
+            LetterShape().thicknessMM,
+            accuracy: 0.01,
+            "Высота букв равна толщине"
+        )
     }
 
     // MARK: - Слишком широкое слово

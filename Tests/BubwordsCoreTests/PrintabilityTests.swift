@@ -25,7 +25,6 @@ enum PrintabilityTestSupport {
             shape: LetterShape(
                 capHeightMM: capHeightMM,
                 thicknessMM: thicknessMM,
-                roundnessMM: 8,
                 bottomChamferMM: 0
             ),
             relief: ReliefSpec(

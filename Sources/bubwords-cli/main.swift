@@ -15,8 +15,7 @@ struct LetterOptions {
     var character: Character = "B"
     var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
-    var thicknessMM: Double = 22
-    var roundnessMM: Double = 8
+    var thicknessMM: Double = 13
     var expansionMM: Double = 0
     var output: URL = URL(fileURLWithPath: "out/letter.stl")
 }
@@ -27,8 +26,7 @@ struct OrnamentOptions {
     var character: Character = "B"
     var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
-    var thicknessMM: Double = 22
-    var roundnessMM: Double = 8
+    var thicknessMM: Double = 13
     var expansionMM: Double = 0
     var sizeMM: Double = 24
     var depthMM: Double = 2.5
@@ -45,8 +43,7 @@ struct WordOptions {
     var text: String = ""
     var fontName: String = BundledFonts.comfortaaBold
     var heightMM: Double = 70
-    var thicknessMM: Double = 22
-    var roundnessMM: Double = 8
+    var thicknessMM: Double = 13
     var expansionMM: Double = 0
     var letterSpacingMM: Double = 0
     var fitToPlate: Bool = false
@@ -62,7 +59,7 @@ struct WordOptions {
 
 let usage = """
 Использование:
-  bubwords-cli letter <символ> --font <имя> --height <мм> --thickness <мм> --roundness <мм> --out <путь.stl>
+  bubwords-cli letter <символ> --font <имя> --height <мм> --thickness <мм> --out <путь.stl>
   bubwords-cli ornament <файл.svg> --size <мм> --depth <мм> --mode emboss|deboss [остальные параметры]
   bubwords-cli word <текст> --ornament <индекс>=<файл.svg> [параметры] --out <путь.stl>
 
@@ -70,8 +67,7 @@ let usage = """
   <символ>        символ буквы (например B или Б)
   --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
-  --thickness     толщина тела, мм (по умолчанию 22)
-  --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
+  --thickness     толщина тела, мм (по умолчанию 13)
   --out           путь к файлу STL (по умолчанию out/letter.stl)
 
 Параметры `ornament`:
@@ -86,8 +82,7 @@ let usage = """
   --character     символ буквы (по умолчанию B)
   --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
-  --thickness     толщина тела, мм (по умолчанию 22)
-  --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
+  --thickness     толщина тела, мм (по умолчанию 13)
   --out           путь к файлу STL (по умолчанию out/ornament.stl)
 
 Параметры `word`:
@@ -96,8 +91,7 @@ let usage = """
                   (ключ можно указать несколько раз)
   --font          PostScript-имя шрифта (по умолчанию Comfortaa-Bold)
   --height        высота заглавных, мм (по умолчанию 70)
-  --thickness     толщина тела, мм (по умолчанию 22)
-  --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
+  --thickness     толщина тела, мм (по умолчанию 13)
   --spacing       межбуквенный интервал, мм (по умолчанию 0)
   --fit           вписать слово в стол с полями по 10 мм
   --ornament-size больший габарит орнамента, мм (по умолчанию 24)
@@ -143,8 +137,6 @@ func parseLetterOptions(_ arguments: [String]) throws -> LetterOptions {
             options.heightMM = try number(for: argument, value: try value())
         case "--thickness":
             options.thicknessMM = try number(for: argument, value: try value())
-        case "--roundness":
-            options.roundnessMM = try number(for: argument, value: try value())
         case "--expansion":
             options.expansionMM = try number(for: argument, value: try value())
         case "--out":
@@ -222,8 +214,6 @@ func parseOrnamentOptions(_ arguments: [String]) throws -> OrnamentOptions {
             options.heightMM = try number(for: argument, value: try value())
         case "--thickness":
             options.thicknessMM = try number(for: argument, value: try value())
-        case "--roundness":
-            options.roundnessMM = try number(for: argument, value: try value())
         case "--expansion":
             options.expansionMM = try number(for: argument, value: try value())
         case "--out":
@@ -255,8 +245,7 @@ func runLetter(_ arguments: [String]) throws {
     let shape = LetterShape(
         capHeightMM: options.heightMM,
         thicknessMM: options.thicknessMM,
-        roundnessMM: options.roundnessMM,
-        strokeExpansionMM: options.expansionMM
+            strokeExpansionMM: options.expansionMM
     )
     let mesh = try makeLetterBody(outline, shape: shape)
 
@@ -321,8 +310,7 @@ func runOrnament(_ arguments: [String]) throws {
     let shape = LetterShape(
         capHeightMM: options.heightMM,
         thicknessMM: options.thicknessMM,
-        roundnessMM: options.roundnessMM,
-        strokeExpansionMM: options.expansionMM
+            strokeExpansionMM: options.expansionMM
     )
     let body = try makeLetterBody(outline, shape: shape)
 
@@ -425,8 +413,6 @@ func parseWordOptions(_ arguments: [String]) throws -> WordOptions {
             options.heightMM = try number(for: argument, value: try value())
         case "--thickness":
             options.thicknessMM = try number(for: argument, value: try value())
-        case "--roundness":
-            options.roundnessMM = try number(for: argument, value: try value())
         case "--expansion":
             options.expansionMM = try number(for: argument, value: try value())
         case "--spacing":
@@ -519,8 +505,7 @@ func runWord(_ arguments: [String]) throws {
         shape: LetterShape(
             capHeightMM: options.heightMM,
             thicknessMM: options.thicknessMM,
-            roundnessMM: options.roundnessMM,
-            strokeExpansionMM: options.expansionMM
+                    strokeExpansionMM: options.expansionMM
         ),
         letterSpacingMM: options.letterSpacingMM,
         relief: ReliefSpec(

@@ -7,15 +7,13 @@ import Manifold3D
 /// Общие фикстуры тестов рельефа.
 enum ReliefFixtures {
     /// Толщина тела буквы, мм.
-    static let thickness = 22.0
-    /// Полнота купола: параметр «скругление» модели.
-    static let roundness = 8.0
+    static let thickness = LetterShape().thicknessMM
 
     /// Контур буквы «B».
     static let outline = LetterFixtures.roundedBOutline
-    /// «B» с куполом (уровневое множество).
-    static let domeBody = LetterFixtures.roundedBBody
-    /// «B» без скругления — точная призма с плоской верхом.
+    /// «B» — тело «надутого» штриха.
+    static let body = LetterFixtures.roundedBBody
+    /// «B» — точная призма с плоским верхом.
     static let prismBody = LetterFixtures.roundedBPrism
 
     /// Круглый орнамент заданного радиуса.
@@ -33,8 +31,8 @@ enum ReliefFixtures {
 
     /// Точка максимальной высоты тела — вершина купола.
     static let peak: Vec2 = {
-        var best = domeBody.vertices[0]
-        for vertex in domeBody.vertices where vertex.z > best.z {
+        var best = body.vertices[0]
+        for vertex in body.vertices where vertex.z > best.z {
             best = vertex
         }
         return Vec2(x: best.x, y: best.y)
@@ -52,15 +50,15 @@ enum ReliefFixtures {
     /// Знаковое расстояние до контура буквы (положительное внутри).
     static let contourDistance = ContourDistance(contours: outline.contours)
 
-    /// Профиль верха буквы — тот же, что и при построении тела.
-    static let profile = domeProfile(
+    /// Профиль буквы — тот же, что и при построении тела.
+    static let profile = LetterProfile(
         outline: outline,
-        shape: LetterShape(thicknessMM: thickness, roundnessMM: roundness)
+        shape: LetterShape(thicknessMM: thickness)
     )
 
-    /// Высота верхней поверхности буквы в точке, отстоящей от контура на `d`.
-    static func topHeight(d: Double) -> Double {
-        profile.height(distance: max(d, 0))
+    /// Высота верхней поверхности буквы в точке плана.
+    static func topHeight(at point: Vec2) -> Double {
+        profile.topHeight(at: point)
     }
 }
 
@@ -69,7 +67,7 @@ final class ReliefTests: XCTestCase {
     // MARK: - Выпуклый рельеф
 
     func testEmbossRaisesAndAddsVolume() throws {
-        let body = ReliefFixtures.domeBody
+        let body = ReliefFixtures.body
         let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
         let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 18)
 
@@ -151,9 +149,11 @@ final class ReliefTests: XCTestCase {
     // MARK: - Отступ от края буквы
 
     func testReliefStaysInsideMargin() throws {
-        let body = ReliefFixtures.domeBody
+        // Призматическое тело: верх плоский, поэтому материал рельефа —
+        // всё, что выше верха буквы.
+        let body = ReliefFixtures.prismBody
         let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
-        // Орнамент шире вершины купола — след упирается в отступ от края буквы.
+        // Орнамент шире вершины буквы — след упирается в отступ от края буквы.
         let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 40)
 
         let footprint = try ornamentFootprint(
@@ -176,9 +176,7 @@ final class ReliefTests: XCTestCase {
             let d = distance.distance(vertex.x, vertex.y)
             guard d > 0 else { continue }
             // Материал рельефа — всё, что выше верхней поверхности буквы.
-            // Допуск 0,5 мм покрывает погрешность дискретизации уровневого
-            // множества (шаг сетки 0,5 мм).
-            guard vertex.z > ReliefFixtures.topHeight(d: d) + 0.5 else { continue }
+            guard vertex.z > ReliefFixtures.thickness + 0.5 else { continue }
             reliefVertices += 1
             XCTAssertGreaterThanOrEqual(
                 d,
@@ -203,13 +201,13 @@ final class ReliefTests: XCTestCase {
         XCTAssertGreaterThan(sliceVertices, 0, "Срез на высоте рельефа должен существовать")
     }
 
-    // MARK: - Рельеф повторяет купол
+    // MARK: - Рельеф повторяет форму буквы
 
-    func testReliefFollowsDome() throws {
-        let body = ReliefFixtures.domeBody
+    func testReliefFollowsBodySurface() throws {
+        let body = ReliefFixtures.body
         let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 1.0)
         // Орнамент перекрывает всю верхнюю часть буквы: рельеф идёт от
-        // вершины купола к краю.
+        // вершины буквы к краю.
         let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 60)
 
         let footprint = try ornamentFootprint(
@@ -225,37 +223,39 @@ final class ReliefTests: XCTestCase {
             relief: relief
         )
 
-        let distance = ReliefFixtures.contourDistance
-        var top = 0.0
-        var edge = 0.0
-        for vertex in result.vertices {
-            let d = distance.distance(vertex.x, vertex.y)
-            top = max(top, vertex.z)
-            // У самого края буквы (в пределах 1 мм от контура) рельеф ниже.
-            if d > 0, d <= 1.0 {
-                edge = max(edge, vertex.z)
-            }
-        }
+        // Рельеф — сдвинутая копия тела, поэтому он повторяет его форму: самый
+        // высокий его край совпадает с верхом буквы плюс глубина рельефа.
+        let bodyTop = solidStats(body).bounds.max.z
+        let resultTop = solidStats(result).bounds.max.z
+        XCTAssertEqual(
+            resultTop,
+            bodyTop + relief.depthMM,
+            accuracy: 0.4,
+            "Рельеф должен подняться над буквой на глубину рельефа"
+        )
 
-        let drop = top - edge
-        print(String(
-            format: "ЗАМЕР РЕЛЬЕФА: верх %.2f мм, у края буквы %.2f мм, падение %.2f мм",
-            top, edge, drop
-        ))
-        // Падение задаёт высотой купола: у края буквы тело низкое, поэтому
-        // рельеф у края тоже низкий.
-        XCTAssertGreaterThan(drop, 3.0, "Верх рельефа у края буквы должен быть заметно ниже вершины")
-        XCTAssertLessThan(
-            drop,
-            ReliefFixtures.thickness,
-            "Падение не должно превышать высоту буквы"
+        // Над поверхностью буквы рельеф не поднимается выше глубины.
+        var maxAbove = 0.0
+        for vertex in result.vertices {
+            let surface = ReliefFixtures.profile.topHeight(
+                at: Vec2(x: vertex.x, y: vertex.y)
+            )
+            // За пределами тела аналитической поверхности нет (там профиль
+            // обрывается): такие вершины пропускаем.
+            guard surface > 0.5 else { continue }
+            maxAbove = max(maxAbove, vertex.z - surface)
+        }
+        XCTAssertLessThanOrEqual(
+            maxAbove,
+            relief.depthMM + 0.8,
+            "Рельеф не должен подниматься выше глубины над поверхностью буквы"
         )
     }
 
     // MARK: - Нулевая глубина
 
     func testZeroDepthIsNoOp() throws {
-        let body = ReliefFixtures.domeBody
+        let body = ReliefFixtures.body
         let relief = ReliefSpec(mode: .emboss, depthMM: 0, softnessMM: 1.0, edgeMarginMM: 3.0)
         let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 18)
 
@@ -441,7 +441,7 @@ final class ReliefTests: XCTestCase {
     }
 
     func testReliefOnEmptyFootprintIsReportedClearly() throws {
-        let body = ReliefFixtures.domeBody
+        let body = ReliefFixtures.body
         let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
         let footprint = CrossSection<Vec2>(polygons: [], fillRule: .nonZero)
 
@@ -465,7 +465,7 @@ final class ReliefTests: XCTestCase {
     // MARK: - Замкнутость
 
     func testResultStaysClosed() throws {
-        let body = ReliefFixtures.domeBody
+        let body = ReliefFixtures.body
         let relief = ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
         let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 18)
 
@@ -498,7 +498,7 @@ final class ReliefTests: XCTestCase {
     /// четырёх граней. Такое тело Bambu Studio помечает `manifold = no`.
     func testReliefStepsDoNotShareCoincidentFaces() throws {
         for mode in [ReliefSpec.Mode.emboss, ReliefSpec.Mode.deboss] {
-            let body = ReliefFixtures.domeBody
+            let body = ReliefFixtures.body
             let relief = ReliefSpec(mode: mode, depthMM: 2.5, softnessMM: 1.0, edgeMarginMM: 3.0)
             let placement = ReliefFixtures.placement(at: ReliefFixtures.peak, sizeMM: 18)
 

@@ -177,8 +177,7 @@ public final class EditorModel {
             font: FontRef(postScriptName: BundledFonts.comfortaaBold),
             shape: LetterShape(
                 capHeightMM: 70,
-                thicknessMM: 26,
-                roundnessMM: 12,
+                thicknessMM: 13,
                 strokeExpansionMM: 4
             ),
             letterSpacingMM: 0

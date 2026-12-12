@@ -177,8 +177,6 @@ struct LetterCacheKey: Sendable, CustomStringConvertible {
     var capHeightMM: Double
     /// Толщина тела, мм.
     var thicknessMM: Double
-    /// Радиус скругления, мм.
-    var roundnessMM: Double
     /// Расширение штриха, мм.
     var strokeExpansionMM: Double
     /// Нижний фасок, мм.
@@ -208,13 +206,12 @@ struct LetterCacheKey: Sendable, CustomStringConvertible {
         } ?? "-"
 
         return String(
-            format: "letter:v2|char=%@|font=%@|file=%@|shape=%.4f,%.4f,%.4f,%.4f,%.4f|orn=%@|place=%@|relief=%@,%.4f,%.4f,%.4f|q=%@,%.4f,%.4f|xy=%.4f,%.4f",
+            format: "letter:v3|char=%@|font=%@|file=%@|shape=%.4f,%.4f,%.4f,%.4f|orn=%@|place=%@|relief=%@,%.4f,%.4f,%.4f|q=%@,%.4f,%.4f|xy=%.4f,%.4f",
             String(character),
             fontName,
             fontPath.isEmpty ? "-" : fontPath,
             capHeightMM,
             thicknessMM,
-            roundnessMM,
             strokeExpansionMM,
             bottomChamferMM,
             ornamentID ?? "-",
@@ -230,6 +227,29 @@ struct LetterCacheKey: Sendable, CustomStringConvertible {
             origin.y
         )
     }
+}
+
+/// Наибольший выступ тел букв за контуры глифов, мм.
+///
+/// Тела букв шире контуров: окружность сечения выходит за край штриха. Выступ
+/// нужен, чтобы слово вместе с телами помещалось в стол при вписывании.
+private func bodyBulgeMM(for project: Project) throws -> Double {
+    let glyphs = try shapedGlyphs(
+        text: project.text,
+        font: project.font,
+        capHeightMM: project.shape.capHeightMM,
+        letterSpacingMM: project.letterSpacingMM
+    )
+    var bulge = 0.0
+    for item in glyphs where !item.character.isWhitespace {
+        let outline = try glyphOutline(
+            glyph: item.glyph,
+            font: project.font,
+            capHeightMM: project.shape.capHeightMM
+        )
+        bulge = max(bulge, bodyBulgeMM(outline: outline, shape: project.shape))
+    }
+    return bulge
 }
 
 /// Собирает слово из отдельных тел букв.
@@ -259,14 +279,18 @@ public func buildWord(
     quality: BuildQuality = .export,
     cache: BuildCache? = nil
 ) throws -> WordBuild {
-    let layout = try layoutWord(project)
+    // Тела букв шире контуров глифов («надутость» штриха), поэтому при
+    // вписывании слова в стол нужен запас под этот выступ. Выступ не зависит
+    // от масштаба: и высота буквы, и полуширина штриха масштабируются вместе.
+    let bulge = try bodyBulgeMM(for: project)
+
+    let layout = try layoutWord(project, bodyMarginMM: bulge)
     let scale = layout.scale
 
     let base = project.shape
     let shape = LetterShape(
         capHeightMM: base.capHeightMM * scale,
         thicknessMM: base.thicknessMM * scale,
-        roundnessMM: base.roundnessMM * scale,
         strokeExpansionMM: base.strokeExpansionMM * scale,
         bottomChamferMM: base.bottomChamferMM
     )
@@ -314,7 +338,6 @@ public func buildWord(
             fontPath: project.font.fileURL?.path ?? "",
             capHeightMM: shape.capHeightMM,
             thicknessMM: shape.thicknessMM,
-            roundnessMM: shape.roundnessMM,
             strokeExpansionMM: shape.strokeExpansionMM,
             bottomChamferMM: shape.bottomChamferMM,
             ornamentID: ornamentID,

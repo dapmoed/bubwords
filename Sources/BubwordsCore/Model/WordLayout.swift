@@ -114,9 +114,18 @@ public let plateMarginMM: Double = 10
 /// буквы с индексами 0 и 2. Кернинг шрифта сохраняется — позиции букв
 /// берутся из раскладки CoreText.
 ///
-/// - Parameter plate: стол принтера (по умолчанию — Bambu Lab P1S).
+/// - Parameters:
+///   - project: модель слова;
+///   - plate: стол принтера (по умолчанию — Bambu Lab P1S);
+///   - bodyMarginMM: запас от края стола под выступ тел букв за контуры
+///     глифов, мм. Тела букв шире контуров, поэтому без этого запаса слово
+///     выходит за стол.
 /// - Throws: `LayoutError.emptyText`, если в тексте нет букв.
-public func layoutWord(_ project: Project, plate: Plate = .bambuP1S) throws -> WordLayout {
+public func layoutWord(
+    _ project: Project,
+    plate: Plate = .bambuP1S,
+    bodyMarginMM: Double = 0
+) throws -> WordLayout {
     let glyphs = try shapedGlyphs(
         text: project.text,
         font: project.font,
@@ -158,10 +167,13 @@ public func layoutWord(_ project: Project, plate: Plate = .bambuP1S) throws -> W
     let height = maximum.y - minimum.y
 
     // Масштаб: только в меньшую сторону, чтобы вписать слово в стол с полями.
+    // `bodyMarginMM` — запас под выступ тел букв за контуры глифов («надутость»):
+    // тела шире контуров, поэтому слово вписывается по телам, а не по глифам.
     var scale = 1.0
     if project.fitToPlate {
-        let usableWidth = plate.widthMM - 2 * plateMarginMM
-        let usableDepth = plate.depthMM - 2 * plateMarginMM
+        let margin = plateMarginMM + max(0, bodyMarginMM)
+        let usableWidth = plate.widthMM - 2 * margin
+        let usableDepth = plate.depthMM - 2 * margin
         if width > usableWidth, width > 0 {
             scale = min(scale, usableWidth / width)
         }

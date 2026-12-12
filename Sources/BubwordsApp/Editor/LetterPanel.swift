@@ -73,14 +73,11 @@ struct LetterPanel: View {
                 LabeledContent("Толщина") {
                     slider(value: thicknessBinding, range: 6...45, step: 0.5)
                 }
-                LabeledContent("Выпуклость") {
-                    slider(value: roundnessBinding, range: 0...25, step: 0.5)
-                }
-                .help("Насколько круглый получается верх буквы: чем больше, тем полнее купол")
+                .help("Высота буквы над столом: сечение штриха — окружность, срезанная столом. Чем толще буква, тем сильнее штрих выходит за контур шрифта")
                 LabeledContent("Толщина штриха") {
                     slider(value: expansionBinding, range: 0...6, step: 0.1)
                 }
-                .help("Штрих буквы становится массивнее, концы — круглее")
+                .help("Контур буквы раздувается: штрих становится массивнее, концы — круглее")
             }
         }
         .formStyle(.grouped)
@@ -117,13 +114,6 @@ struct LetterPanel: View {
         Binding(
             get: { model.project.shape.thicknessMM },
             set: { value in model.update { $0.shape.thicknessMM = value } }
-        )
-    }
-
-    private var roundnessBinding: Binding<Double> {
-        Binding(
-            get: { model.project.shape.roundnessMM },
-            set: { value in model.update { $0.shape.roundnessMM = value } }
         )
     }
 

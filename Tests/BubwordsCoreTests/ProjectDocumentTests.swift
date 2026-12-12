@@ -54,7 +54,7 @@ final class ProjectDocumentTests: XCTestCase {
         Project(
             text: "СЛОВО",
             font: FontRef(postScriptName: "Arial-BoldMT"),
-            shape: LetterShape(capHeightMM: 70, thicknessMM: 22, roundnessMM: 8),
+            shape: LetterShape(capHeightMM: 70, thicknessMM: 22),
             letterSpacingMM: 2,
             relief: ReliefSpec(mode: .emboss, depthMM: 2.5, softnessMM: 1, edgeMarginMM: 3),
             ornaments: [

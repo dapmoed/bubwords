@@ -24,6 +24,18 @@ enum LetterTestSupport {
         return try glyphOutline(glyph: glyph, font: font, capHeightMM: capHeightMM)
     }
 
+    /// Точная призма по контуру: плоский верх, ровные стенки.
+    ///
+    /// Нужна для замеров, где форма верхней поверхности не должна «плавать»
+    /// вместе с профилем буквы (например, для стенок рельефа).
+    static func prismBody(_ outline: GlyphOutline, height: Double) throws -> TriangleMesh {
+        let section = try letterSection(outline)
+        let solid: Manifold<Vec3> = section.extrude(height: height)
+        let mesh = solid.meshGL()
+        let indices = mesh.triangles.flatMap { [UInt32($0.a), UInt32($0.b), UInt32($0.c)] }
+        return TriangleMesh(vertices: mesh.vertices, indices: indices)
+    }
+
     /// Окружность как замкнутый контур (против часовой стрелки).
     static func circleContour(center: Vec2, radius: Double, segments: Int = 128) -> [Vec2] {
         (0..<segments).map { index in
@@ -39,12 +51,12 @@ enum LetterTestSupport {
 /// Дорогие тела считаются один раз на набор тестов.
 enum LetterFixtures {
     static let roundedBOutline: GlyphOutline = try! LetterTestSupport.outline(of: "B")
-    /// «B» со скруглением 8 мм (уровневое множество).
+    /// «B» — тело «надутого» штриха (уровневое множество).
     static let roundedBBody: TriangleMesh = try! makeLetterBody(roundedBOutline, shape: LetterShape())
-    /// «B» без скругления — точная призма.
-    static let roundedBPrism: TriangleMesh = try! makeLetterBody(
+    /// «B» — точная призма с плоским верхом (для замеров рельефа).
+    static let roundedBPrism: TriangleMesh = try! LetterTestSupport.prismBody(
         roundedBOutline,
-        shape: LetterShape(roundnessMM: 0)
+        height: LetterShape().thicknessMM
     )
 }
 
@@ -69,96 +81,112 @@ final class LetterBodyTests: XCTestCase {
 
     // MARK: - Габариты
 
-    func testBodyBoundsMatchOutline() throws {
+    func testBottomFootprintMatchesOutline() throws {
         let outline = LetterFixtures.roundedBOutline
-        let stats = solidStats(LetterFixtures.roundedBBody)
+        let mesh = LetterFixtures.roundedBBody
+        let stats = solidStats(mesh)
 
-        XCTAssertEqual(stats.bounds.max.x - stats.bounds.min.x, outline.bounds.width, accuracy: 0.05, "Габарит по X")
-        XCTAssertEqual(stats.bounds.max.y - stats.bounds.min.y, outline.bounds.height, accuracy: 0.05, "Габарит по Y")
         XCTAssertEqual(stats.bounds.min.z, 0, accuracy: 0.01, "Низ тела на z = 0")
-        XCTAssertEqual(stats.bounds.max.z, 22, accuracy: 0.01, "Высота тела равна толщине")
+        XCTAssertEqual(
+            stats.bounds.max.z,
+            LetterShape().thicknessMM,
+            accuracy: 0.05,
+            "Высота тела равна толщине"
+        )
+
+        // Основание буквы — контур шрифта: буква стоит на столе ровно по
+        // контуру, а «надутость» живёт выше.
+        let bottom = mesh.vertices.filter { $0.z < 0.01 }
+        XCTAssertGreaterThan(bottom.count, 0, "У тела должна быть плоская нижняя поверхность")
+        XCTAssertEqual(bottom.map(\.x).min() ?? 0, outline.bounds.min.x, accuracy: 0.7, "Основание по X")
+        XCTAssertEqual(bottom.map(\.x).max() ?? 0, outline.bounds.max.x, accuracy: 0.7, "Основание по X")
+        XCTAssertEqual(bottom.map(\.y).min() ?? 0, outline.bounds.min.y, accuracy: 0.7, "Основание по Y")
+        XCTAssertEqual(bottom.map(\.y).max() ?? 0, outline.bounds.max.y, accuracy: 0.7, "Основание по Y")
+
+        // Само тело шире контура: окружность сечения выходит за край штриха.
+        XCTAssertGreaterThan(
+            stats.bounds.max.x - stats.bounds.min.x,
+            outline.bounds.width,
+            "Тело должно быть шире контура шрифта"
+        )
     }
 
     // MARK: - Объём
 
-    func testZeroRoundnessGivesPrism() throws {
+    func testPrismVolumeMatchesSection() throws {
         let outline = LetterFixtures.roundedBOutline
         let section = try letterSection(outline)
-        let expected = section.area * 22
+        let expected = section.area * LetterShape().thicknessMM
         let volume = abs(solidStats(LetterFixtures.roundedBPrism).volumeMM3)
 
         XCTAssertGreaterThan(expected, 0)
         XCTAssertEqual(volume, expected, accuracy: expected * 0.005, "Объём призмы отличается от площади сечения × толщины больше чем на 0,5%")
     }
 
-    func testRoundnessRemovesMaterial() throws {
+    func testInflatedSectionAddsMaterial() throws {
         let prism = abs(solidStats(LetterFixtures.roundedBPrism).volumeMM3)
-        let rounded = abs(solidStats(LetterFixtures.roundedBBody).volumeMM3)
+        let inflated = abs(solidStats(LetterFixtures.roundedBBody).volumeMM3)
 
-        XCTAssertLessThan(rounded, prism, "Скругление должно убрать материал")
-        XCTAssertGreaterThan(rounded, prism * 0.5, "Скругление не должно убрать больше половины материала")
+        // «Надутость» окружности даёт материала больше, чем ровная призма по
+        // контуру шрифта: окружность выходит за контур штриха.
+        XCTAssertGreaterThan(inflated, prism, "Надутое сечение должно давать больше материала")
+        XCTAssertLessThan(inflated, prism * 2.5, "Надутость не должна превращать букву в шар")
     }
 
-    // MARK: - Плоский низ
+    // MARK: - Сечение — усечённый круг
 
-    func testTopIsDomeWithoutFlatPlate() throws {
-        let outline = LetterFixtures.roundedBOutline
-        let shape = LetterShape()
-        let mesh = LetterFixtures.roundedBBody
-        let profile = domeProfile(outline: outline, shape: shape)
-
-        // Расстояние считается так же, как при построении тела, иначе у
-        // края буквы значения не совпадут.
-        let distance = ContourDistance(
-            contours: outline.contours,
-            cell: max(16.0, profile.radiusMM + 6.0),
-            maxDistance: profile.radiusMM + 1.0
+    func testSectionIsTruncatedCircle() throws {
+        // Прямоугольный штрих: медиальная ось идёт посередине, полуширина
+        // штриха постоянна — 6 мм.
+        let length = 40.0
+        let stripWidth = 12.0
+        let thickness = 20.0
+        let contour = [
+            Vec2(x: 0, y: 0),
+            Vec2(x: length, y: 0),
+            Vec2(x: length, y: stripWidth),
+            Vec2(x: 0, y: stripWidth)
+        ]
+        let outline = GlyphOutline(
+            contours: [contour],
+            bounds: Rect2(min: Vec2(x: 0, y: 0), max: Vec2(x: length, y: stripWidth))
         )
+        let body = try makeLetterBody(outline, shape: LetterShape(thicknessMM: thickness))
 
-        // 1. Верх поверхности совпадает с профилем купола. У самого края
-        //    буквы стоит вертикальная стенка — её точки не лежат наверху,
-        //    поэтому они не проверяются.
+        let halfWidth = stripWidth / 2
+        let radius = (thickness * thickness + halfWidth * halfWidth) / (2 * thickness)
+        let center = thickness - radius
+
+        // 1. Верхняя поверхность лежит на окружности сечения.
         var checked = 0
         var maxError = 0.0
-        for vertex in mesh.vertices where vertex.z > 0.5 {
-            let d = distance.distance(vertex.x, vertex.y)
-            guard d >= 1.0 else { continue }
-            let expected = profile.height(distance: d)
-            maxError = max(maxError, abs(vertex.z - expected))
+        for vertex in body.vertices
+        where vertex.z > 0.5 && vertex.x > 12 && vertex.x < length - 12 {
+            let lateral = abs(vertex.y - stripWidth / 2)
+            let r = (lateral * lateral + (vertex.z - center) * (vertex.z - center)).squareRoot()
+            maxError = max(maxError, abs(r - radius))
             checked += 1
         }
         XCTAssertGreaterThan(checked, 100, "Поверхность должна быть измерена")
-        XCTAssertLessThan(maxError, 1.2, "Верх должен следовать профилю купола")
+        XCTAssertLessThan(maxError, 0.7, "Сечение штриха должно быть окружностью")
 
-        // 2. У самого края буквы тело низкое: там только стенка.
-        let wall = shape.thicknessMM * DomeProfile.wallFraction
-        var edgeHeights: [Double] = []
-        for vertex in mesh.vertices {
-            let d = distance.distance(vertex.x, vertex.y)
-            guard d >= -0.2, d <= 0.2 else { continue }
-            edgeHeights.append(vertex.z)
-        }
-        XCTAssertGreaterThan(edgeHeights.count, 50, "Край буквы должен быть измерен")
-        let maxEdge = edgeHeights.max() ?? 0
-        XCTAssertLessThan(maxEdge, wall + 1.5, "У края буквы не должно быть плоской площадки")
+        // 2. Высота буквы полная, низ — на столе.
+        let stats = solidStats(body)
+        XCTAssertEqual(stats.bounds.max.z, thickness, accuracy: 0.05, "Высота буквы")
+        XCTAssertEqual(stats.bounds.min.z, 0, accuracy: 0.01, "Низ буквы на столе")
 
-        // 3. Плоской верхней площадки нет: полная высота достигается лишь в
-        //    небольшой области вокруг вершины, а не по всей ширине штриха.
-        let top = mesh.vertices.filter { $0.z > shape.thicknessMM - 0.5 }
-        let share = Double(top.count) / Double(max(mesh.vertices.count, 1))
-        let stats = solidStats(mesh)
-        print(String(
-            format: "ЗАМЕР КУПОЛА: радиус %.2f мм, высота %.2f мм, доля вершины %.3f, объём %.1f мм³",
-            profile.radiusMM, shape.thicknessMM, share, stats.volumeMM3
-        ))
-        XCTAssertLessThan(share, 0.02, "Плоской верхней площадки быть не должно")
+        // 3. Основание — ровно ширина штриха.
+        let bottom = body.vertices.filter { $0.z < 0.01 }
+        XCTAssertEqual(bottom.map(\.y).min() ?? 0, 0, accuracy: 0.7, "Основание у нижнего края штриха")
+        XCTAssertEqual(bottom.map(\.y).max() ?? 0, stripWidth, accuracy: 0.7, "Основание у верхнего края штриха")
 
-        // 4. Полная высота достигается в вершине.
-        XCTAssertEqual(
-            stats.bounds.max.z,
-            shape.thicknessMM,
-            accuracy: 0.6,
-            "Высота буквы должна быть полной"
+        // 4. Круг срезан столом: центр окружности выше стола, а тело шире
+        //    штриха — окружность выходит за его контур.
+        XCTAssertGreaterThan(center, 0, "Центр окружности выше стола: круг срезан")
+        XCTAssertGreaterThan(
+            stats.bounds.max.x - stats.bounds.min.x,
+            length,
+            "Тело должно быть шире штриха"
         )
     }
 
@@ -243,7 +271,7 @@ final class LetterBodyTests: XCTestCase {
         let evenOdd = try letterSection(outline, fillRule: .evenOdd)
         XCTAssertLessThan(abs(evenOdd.area), abs(section.area), "evenOdd не должен давать объединение")
 
-        let body = try makeLetterBody(outline, shape: LetterShape(thicknessMM: 22, roundnessMM: 8))
+        let body = try makeLetterBody(outline, shape: LetterShape(thicknessMM: 22))
         XCTAssertTrue(solidStats(body).isClosed, "Тело должно быть замкнутым")
     }
 
@@ -260,7 +288,7 @@ final class LetterBodyTests: XCTestCase {
 
         for (character, font) in cases {
             let outline = try LetterTestSupport.outline(of: character, font: font)
-            let body = try makeLetterBody(outline, shape: LetterShape(thicknessMM: 22, roundnessMM: 8))
+            let body = try makeLetterBody(outline, shape: LetterShape(thicknessMM: 22))
             let stats = solidStats(body)
 
             XCTAssertTrue(stats.isClosed, "Тело «\(character)» (\(font.postScriptName)) должно быть замкнутым")
@@ -282,10 +310,10 @@ final class LetterBodyTests: XCTestCase {
         }
     }
 
-    func testNegativeRoundnessThrows() throws {
+    func testNegativeThicknessThrows() throws {
         let outline = LetterFixtures.roundedBOutline
 
-        XCTAssertThrowsError(try makeLetterBody(outline, shape: LetterShape(roundnessMM: -1))) { error in
+        XCTAssertThrowsError(try makeLetterBody(outline, shape: LetterShape(thicknessMM: -1))) { error in
             guard case .invalidParameters(let reason) = error as? GeometryError else {
                 return XCTFail("Ожидалась ошибка invalidParameters, получено \(error)")
             }

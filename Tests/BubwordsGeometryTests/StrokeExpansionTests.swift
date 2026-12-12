@@ -11,11 +11,11 @@ final class StrokeExpansionTests: XCTestCase {
 
         let plain = solidStats(try makeLetterBody(
             outline,
-            shape: LetterShape(thicknessMM: 22, roundnessMM: 8)
+            shape: LetterShape(thicknessMM: 22)
         ))
         let fat = solidStats(try makeLetterBody(
             outline,
-            shape: LetterShape(thicknessMM: 22, roundnessMM: 8, strokeExpansionMM: 3)
+            shape: LetterShape(thicknessMM: 22, strokeExpansionMM: 3)
         ))
 
         XCTAssertTrue(fat.isClosed, "Раздутая буква должна оставаться замкнутой")
@@ -35,7 +35,7 @@ final class StrokeExpansionTests: XCTestCase {
         let outline = try LetterTestSupport.outline(of: "B")
         let stats = solidStats(try makeLetterBody(
             outline,
-            shape: LetterShape(thicknessMM: 22, roundnessMM: 8, strokeExpansionMM: 3)
+            shape: LetterShape(thicknessMM: 22, strokeExpansionMM: 3)
         ))
         XCTAssertEqual(stats.bounds.min.z, 0, accuracy: 0.05, "Низ буквы лежит на столе")
     }
@@ -45,7 +45,7 @@ final class StrokeExpansionTests: XCTestCase {
         XCTAssertThrowsError(
             try makeLetterBody(
                 outline,
-                shape: LetterShape(thicknessMM: 22, roundnessMM: 8, strokeExpansionMM: -1)
+                shape: LetterShape(thicknessMM: 22, strokeExpansionMM: -1)
             )
         )
     }
