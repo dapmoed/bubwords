@@ -3,7 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "Bubwords",
-    platforms: [.macOS(.v14)],
+    // macOS 15: трёхмерное превью собрано на RealityKit (`RealityView`
+    // и `RealityViewCameraContent` доступны с macOS 15).
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "BubwordsCore", targets: ["BubwordsCore"]),
         .library(name: "BubwordsGeometry", targets: ["BubwordsGeometry"]),
