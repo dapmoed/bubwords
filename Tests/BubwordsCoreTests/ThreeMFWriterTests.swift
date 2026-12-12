@@ -1,6 +1,33 @@
 import XCTest
 @testable import BubwordsCore
 
+/// Куб 10×10×10 мм: 8 вершин, 12 треугольников, обмотка наружу.
+enum ThreeMFCube {
+    static func cube(edge: Double = 10) -> TriangleMesh {
+        let vertices: [Vec3] = [
+            Vec3(x: 0, y: 0, z: 0),
+            Vec3(x: edge, y: 0, z: 0),
+            Vec3(x: edge, y: edge, z: 0),
+            Vec3(x: 0, y: edge, z: 0),
+            Vec3(x: 0, y: 0, z: edge),
+            Vec3(x: edge, y: 0, z: edge),
+            Vec3(x: edge, y: edge, z: edge),
+            Vec3(x: 0, y: edge, z: edge)
+        ]
+
+        let triangles: [[UInt32]] = [
+            [0, 3, 2], [0, 2, 1],          // низ
+            [4, 5, 6], [4, 6, 7],          // верх
+            [0, 1, 5], [0, 5, 4],          // перед (y = 0)
+            [1, 2, 6], [1, 6, 5],          // право (x = edge)
+            [2, 3, 7], [2, 7, 6],          // зад (y = edge)
+            [3, 0, 4], [3, 4, 7]           // лево (x = 0)
+        ]
+
+        return TriangleMesh(vertices: vertices, indices: triangles.flatMap { $0 })
+    }
+}
+
 /// Тесты экспорта 3MF: собственная ZIP-обёртка (без сжатия) и разбор модели.
 final class ThreeMFWriterTests: XCTestCase {
 
@@ -22,7 +49,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testArchiveLayout() throws {
         let url = workDir.appendingPathComponent("layout.3mf")
-        try writeThreeMF(CubeMesh.cube(), to: url, objectName: "Куб")
+        try writeThreeMF(ThreeMFCube.cube(), to: url, objectName: "Куб")
 
         let data = try Data(contentsOf: url)
         XCTAssertEqual(Array(data.prefix(4)), [0x50, 0x4B, 0x03, 0x04], "Файл начинается с сигнатуры ZIP")
@@ -36,7 +63,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testArchiveEntriesHaveValidCRC() throws {
         let url = workDir.appendingPathComponent("crc.3mf")
-        try writeThreeMF(CubeMesh.cube(), to: url, objectName: "Куб")
+        try writeThreeMF(ThreeMFCube.cube(), to: url, objectName: "Куб")
 
         let archive = try ZipArchive(contentsOf: url)
         for entry in archive.entries {
@@ -49,7 +76,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testModelUnitsAreMillimeters() throws {
         let url = workDir.appendingPathComponent("units.3mf")
-        try writeThreeMF(CubeMesh.cube(), to: url, objectName: "Куб")
+        try writeThreeMF(ThreeMFCube.cube(), to: url, objectName: "Куб")
 
         let archive = try ZipArchive(contentsOf: url)
         let modelXML = try XCTUnwrap(archive.data(for: "3D/3dmodel.model"))
@@ -60,7 +87,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testRoundTrip() throws {
         let url = workDir.appendingPathComponent("roundtrip.3mf")
-        let original = CubeMesh.cube()
+        let original = ThreeMFCube.cube()
         try writeThreeMF(original, to: url, objectName: "Куб")
 
         let restored = try readThreeMF(url)
@@ -79,7 +106,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testObjectNameIsStored() throws {
         let url = workDir.appendingPathComponent("name.3mf")
-        try writeThreeMF(CubeMesh.cube(), to: url, objectName: "Буква A")
+        try writeThreeMF(ThreeMFCube.cube(), to: url, objectName: "Буква A")
 
         let archive = try ZipArchive(contentsOf: url)
         let modelXML = try XCTUnwrap(archive.data(for: "3D/3dmodel.model"))
@@ -90,7 +117,7 @@ final class ThreeMFWriterTests: XCTestCase {
 
     func testVerticesAreFinite() throws {
         // Объёмная «буква»: две ступени по Z — проверяем, что в файле нет NaN и бесконечностей.
-        let mesh = CubeMesh.cube()
+        let mesh = ThreeMFCube.cube()
         let url = workDir.appendingPathComponent("finite.3mf")
         try writeThreeMF(mesh, to: url, objectName: "СЛОВО")
 
@@ -105,6 +132,20 @@ final class ThreeMFWriterTests: XCTestCase {
         for vertex in restored.vertices {
             XCTAssertTrue(vertex.x.isFinite && vertex.y.isFinite && vertex.z.isFinite)
         }
+    }
+
+    func testSeveralObjectsKeepSeparateVertexNumbering() throws {
+        let url = workDir.appendingPathComponent("two.3mf")
+        try writeThreeMF(
+            [ThreeMFCube.cube(), ThreeMFCube.cube(edge: 20)],
+            objectNames: ["Первый", "Второй"],
+            to: url
+        )
+
+        let restored = try readThreeMF(url)
+        XCTAssertEqual(restored.vertices.count, 16, "Вершины обоих объектов")
+        XCTAssertEqual(restored.indices.count / 3, 24, "Треугольники обоих объектов")
+        XCTAssertEqual(solidStats(restored).volumeMM3, 1000 + 8000, accuracy: 0.01)
     }
 
     func testReadingBrokenFileThrows() throws {
