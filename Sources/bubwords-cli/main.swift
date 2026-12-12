@@ -1,6 +1,7 @@
 import Foundation
 import BubwordsCore
 import BubwordsGeometry
+import Manifold3D
 
 // MARK: - Разбор аргументов
 
@@ -19,17 +20,52 @@ struct LetterOptions {
     var output: URL = URL(fileURLWithPath: "out/letter.stl")
 }
 
+/// Разобранные параметры подкоманды `ornament`.
+struct OrnamentOptions {
+    var file: URL = URL(fileURLWithPath: "")
+    var character: Character = "B"
+    var fontName: String = "ArialRoundedMTBold"
+    var heightMM: Double = 70
+    var thicknessMM: Double = 22
+    var roundnessMM: Double = 8
+    var sizeMM: Double = 24
+    var depthMM: Double = 2.5
+    var softnessMM: Double = 1.0
+    var edgeMarginMM: Double = 3.0
+    var mode: ReliefSpec.Mode = .emboss
+    var offsetX: Double = 0
+    var offsetY: Double = 0
+    var output: URL = URL(fileURLWithPath: "out/ornament.stl")
+}
+
 let usage = """
 Использование:
   bubwords-cli letter <символ> --font <имя> --height <мм> --thickness <мм> --roundness <мм> --out <путь.stl>
+  bubwords-cli ornament <файл.svg> --size <мм> --depth <мм> --mode emboss|deboss [остальные параметры]
 
-Параметры:
+Параметры `letter`:
   <символ>        символ буквы (например B или Б)
   --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
   --height        высота заглавных, мм (по умолчанию 70)
   --thickness     толщина тела, мм (по умолчанию 22)
   --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
   --out           путь к файлу STL (по умолчанию out/letter.stl)
+
+Параметры `ornament`:
+  <файл.svg>      файл орнамента (SVG)
+  --size          больший габарит орнамента, мм (по умолчанию 24)
+  --depth         глубина рельефа, мм (по умолчанию 2,5)
+  --mode          emboss (выпуклый) или deboss (вдавленный), по умолчанию emboss
+  --softness      ширина смягчения краёв рельефа, мм (по умолчанию 1)
+  --margin        отступ орнамента от края буквы, мм (по умолчанию 3)
+  --x             смещение орнамента по X относительно центра буквы, мм
+  --y             смещение орнамента по Y относительно центра буквы, мм
+  --character     символ буквы (по умолчанию B)
+  --font          PostScript-имя шрифта (по умолчанию ArialRoundedMTBold)
+  --height        высота заглавных, мм (по умолчанию 70)
+  --thickness     толщина тела, мм (по умолчанию 22)
+  --roundness     радиус скругления верхней кромки, мм (по умолчанию 8)
+  --out           путь к файлу STL (по умолчанию out/ornament.stl)
 """
 
 /// Разбирает аргументы подкоманды `letter`.
@@ -86,6 +122,75 @@ func number(for argument: String, value: String) throws -> Double {
         throw UsageError(message: "Аргумент «\(argument)» требует число, получено «\(value)».")
     }
     return number
+}
+
+/// Разбирает аргументы подкоманды `ornament`.
+func parseOrnamentOptions(_ arguments: [String]) throws -> OrnamentOptions {
+    var options = OrnamentOptions()
+    var index = 0
+
+    if let first = arguments.first, !first.hasPrefix("--") {
+        options.file = URL(fileURLWithPath: first)
+        index = 1
+    }
+
+    while index < arguments.count {
+        let argument = arguments[index]
+        guard argument.hasPrefix("--") else {
+            throw UsageError(message: "Неизвестный аргумент «\(argument)».")
+        }
+
+        func value() throws -> String {
+            let next = index + 1
+            guard next < arguments.count else {
+                throw UsageError(message: "Аргументу «\(argument)» нужно значение.")
+            }
+            index = next
+            return arguments[next]
+        }
+
+        switch argument {
+        case "--size":
+            options.sizeMM = try number(for: argument, value: try value())
+        case "--depth":
+            options.depthMM = try number(for: argument, value: try value())
+        case "--mode":
+            let raw = try value()
+            guard let mode = ReliefSpec.Mode(rawValue: raw) else {
+                throw UsageError(message: "Режим «\(raw)» неизвестен: ожидается emboss или deboss.")
+            }
+            options.mode = mode
+        case "--softness":
+            options.softnessMM = try number(for: argument, value: try value())
+        case "--margin":
+            options.edgeMarginMM = try number(for: argument, value: try value())
+        case "--x":
+            options.offsetX = try number(for: argument, value: try value())
+        case "--y":
+            options.offsetY = try number(for: argument, value: try value())
+        case "--character":
+            let raw = try value()
+            guard raw.count == 1, let character = raw.first else {
+                throw UsageError(message: "Символ «\(raw)» должен состоять из одного знака.")
+            }
+            options.character = character
+        case "--font":
+            options.fontName = try value()
+        case "--height":
+            options.heightMM = try number(for: argument, value: try value())
+        case "--thickness":
+            options.thicknessMM = try number(for: argument, value: try value())
+        case "--roundness":
+            options.roundnessMM = try number(for: argument, value: try value())
+        case "--out":
+            options.output = URL(fileURLWithPath: try value())
+        default:
+            throw UsageError(message: "Неизвестный аргумент «\(argument)».")
+        }
+        index += 1
+    }
+
+    return options
 }
 
 // MARK: - Подкоманда `letter`
@@ -147,6 +252,89 @@ func translate(_ outline: GlyphOutline, by offset: Vec2) -> GlyphOutline {
     return GlyphOutline(contours: contours, bounds: bounds)
 }
 
+// MARK: - Подкоманда `ornament`
+
+/// Строит букву с рельефом орнамента и записывает её в STL.
+func runOrnament(_ arguments: [String]) throws {
+    let options = try parseOrnamentOptions(arguments)
+    guard !options.file.path.isEmpty else {
+        throw UsageError(message: "Не указан файл орнамента.")
+    }
+
+    let data = try Data(contentsOf: options.file)
+    let ornament = try traceOrnament(.svg(data))
+
+    let font = FontRef(postScriptName: options.fontName, fileURL: nil)
+    let shaped = try shape(text: String(options.character), font: font, capHeightMM: options.heightMM)
+    guard let glyph = shaped.first else {
+        throw UsageError(message: "Символ «\(options.character)» не раскладывается.")
+    }
+
+    var outline = try glyphOutline(glyph: glyph.glyph, font: font, capHeightMM: options.heightMM)
+    outline = translate(outline, by: glyph.origin)
+
+    let shape = LetterShape(
+        capHeightMM: options.heightMM,
+        thicknessMM: options.thicknessMM,
+        roundnessMM: options.roundnessMM
+    )
+    let body = try makeLetterBody(outline, shape: shape)
+
+    let relief = ReliefSpec(
+        mode: options.mode,
+        depthMM: options.depthMM,
+        softnessMM: options.softnessMM,
+        edgeMarginMM: options.edgeMarginMM
+    )
+    let placement = OrnamentPlacement(
+        center: Vec2(x: options.offsetX, y: options.offsetY),
+        sizeMM: options.sizeMM
+    )
+
+    let footprint = try ornamentFootprint(
+        outline: outline,
+        ornament: ornament,
+        placement: placement,
+        relief: relief
+    )
+    let mesh = try applyRelief(
+        body: body,
+        footprint: footprint,
+        thicknessMM: options.thicknessMM,
+        relief: relief
+    )
+
+    let directory = options.output.deletingLastPathComponent()
+    if !directory.path.isEmpty {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    try writeSTL(mesh, to: options.output)
+
+    let bodyStats = solidStats(body)
+    let stats = solidStats(mesh)
+    print(String(
+        format: "Готово: %@ — треугольников %d, вершин %d, объём %.1f мм³",
+        options.output.path,
+        stats.triangleCount,
+        stats.vertexCount,
+        stats.volumeMM3
+    ))
+    print(String(
+        format: "Габариты: %.2f × %.2f × %.2f мм (z от %.2f до %.2f)",
+        stats.bounds.max.x - stats.bounds.min.x,
+        stats.bounds.max.y - stats.bounds.min.y,
+        stats.bounds.max.z - stats.bounds.min.z,
+        stats.bounds.min.z,
+        stats.bounds.max.z
+    ))
+    print(String(
+        format: "След орнамента: %.1f мм²; рельеф %@: объём тела изменился на %+.1f мм³",
+        abs(footprint.area),
+        options.mode == .emboss ? "выпуклый" : "вдавленный",
+        stats.volumeMM3 - bodyStats.volumeMM3
+    ))
+}
+
 // MARK: - Точка входа
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -158,6 +346,8 @@ do {
     switch command {
     case "letter":
         try runLetter(Array(arguments.dropFirst()))
+    case "ornament":
+        try runOrnament(Array(arguments.dropFirst()))
     case "--help", "-h", "help":
         print(usage)
     default:

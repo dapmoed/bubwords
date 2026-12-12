@@ -1,0 +1,277 @@
+import Foundation
+import BubwordsCore
+import Manifold3D
+
+/// Размещение орнамента на букве.
+public struct OrnamentPlacement: Sendable, Equatable, Codable {
+    /// Смещение центра орнамента относительно центра габаритов буквы, мм.
+    public var center: Vec2
+    /// Больший габарит орнамента после масштабирования, мм.
+    public var sizeMM: Double
+    /// Поворот орнамента против часовой стрелки, градусы.
+    public var rotationDegrees: Double = 0
+    /// Зеркалить орнамент относительно оси Y.
+    public var mirrored: Bool = false
+
+    public init(
+        center: Vec2,
+        sizeMM: Double,
+        rotationDegrees: Double = 0,
+        mirrored: Bool = false
+    ) {
+        self.center = center
+        self.sizeMM = sizeMM
+        self.rotationDegrees = rotationDegrees
+        self.mirrored = mirrored
+    }
+}
+
+/// Параметры рельефа на букве.
+public struct ReliefSpec: Sendable, Equatable, Codable {
+    /// Тип рельефа.
+    public enum Mode: String, Codable, Sendable {
+        /// Выпуклый рельеф — орнамент выступает вверх.
+        case emboss
+        /// Вдавленный рельеф — орнамент уходит в тело буквы.
+        case deboss
+    }
+
+    /// Тип рельефа.
+    public var mode: Mode = .emboss
+    /// Глубина рельефа, мм.
+    public var depthMM: Double = 2.5
+    /// Ширина смягчения краёв рельефа, мм.
+    public var softnessMM: Double = 1.0
+    /// Отступ орнамента от края буквы, мм.
+    public var edgeMarginMM: Double = 3.0
+
+    public init(
+        mode: Mode = .emboss,
+        depthMM: Double = 2.5,
+        softnessMM: Double = 1.0,
+        edgeMarginMM: Double = 3.0
+    ) {
+        self.mode = mode
+        self.depthMM = depthMM
+        self.softnessMM = softnessMM
+        self.edgeMarginMM = edgeMarginMM
+    }
+}
+
+/// След орнамента на букве: контур, обрезанный по внутренней области буквы.
+///
+/// Орнамент переносится в `placement` (масштаб, поворот, зеркалирование),
+/// после чего обрезается областью `letter.offset(amount: -edgeMarginMM)` —
+/// то есть отступом от края буквы на `edgeMarginMM` миллиметров.
+public func ornamentFootprint(
+    outline: GlyphOutline,
+    ornament: OrnamentShape,
+    placement: OrnamentPlacement,
+    relief: ReliefSpec
+) throws -> CrossSection<Vec2> {
+    guard relief.edgeMarginMM >= 0 else {
+        throw GeometryError.invalidParameters("Отступ орнамента от края буквы не может быть отрицательным")
+    }
+
+    let letter = try letterSection(outline)
+    guard !letter.isEmpty else {
+        throw GeometryError.emptyOutline
+    }
+
+    // Центр орнамента задан относительно центра габаритов буквы.
+    let letterCenter = outline.bounds.center
+    let placed = transformed(
+        ornament,
+        sizeMM: placement.sizeMM,
+        rotationDegrees: placement.rotationDegrees,
+        mirrored: placement.mirrored,
+        center: Vec2(
+            x: letterCenter.x + placement.center.x,
+            y: letterCenter.y + placement.center.y
+        )
+    )
+
+    let polygons = placed.contours
+        .filter { $0.count >= 3 }
+        .map { Polygon(vertices: $0) }
+    guard !polygons.isEmpty else {
+        throw GeometryError.emptyOutline
+    }
+
+    // evenOdd: внутренние контуры орнамента (дырки) вычитаются.
+    let ornamentSection = CrossSection<Vec2>(polygons: polygons, fillRule: .evenOdd)
+
+    // Отрицательный отступ сжимает букву внутрь (см. Manifold: положительный
+    // delta расширяет внешние контуры и стягивает внутренние).
+    let inner = relief.edgeMarginMM > 0
+        ? letter.offset(amount: -relief.edgeMarginMM)
+        : letter
+
+    return ornamentSection.boolean(.intersection, with: inner)
+}
+
+/// Наносит рельеф на тело буквы.
+///
+/// Выпуклый рельеф: над поверхностью буквы поднимается слой толщиной
+/// `depthMM` в пределах следа орнамента. Вдавленный: такой же слой
+/// вырезается из тела.
+///
+/// Боковые стенки рельефа наклонены: след орнамента на каждой высоте
+/// сужается от `softnessMM` у основания к нулю у вершины, поэтому у рельефа
+/// нет вертикальных стенок — края получаются мягкими. Сужение задаётся
+/// ступенями (по умолчанию четыре), каждая ступень — отдельная булева
+/// операция, поэтому число ступеней напрямую влияет на время построения.
+public func applyRelief(
+    body: TriangleMesh,
+    footprint: CrossSection<Vec2>,
+    thicknessMM: Double,
+    relief: ReliefSpec
+) throws -> TriangleMesh {
+    guard relief.depthMM >= 0 else {
+        throw GeometryError.invalidParameters("Глубина рельефа не может быть отрицательной")
+    }
+    guard relief.softnessMM >= 0 else {
+        throw GeometryError.invalidParameters("Смягчение рельефа не может быть отрицательным")
+    }
+
+    let solid = try manifold(from: body)
+    let result = try applyRelief(
+        body: solid,
+        footprint: footprint,
+        thicknessMM: thicknessMM,
+        relief: relief
+    )
+
+    guard result.status == nil else {
+        throw GeometryError.notManifold
+    }
+
+    let mesh = result.meshGL()
+    let indices = mesh.triangles.flatMap { [UInt32($0.a), UInt32($0.b), UInt32($0.c)] }
+    return TriangleMesh(vertices: snapBottom(mesh.vertices), indices: indices)
+}
+
+/// Наносит рельеф на тело Manifold (внутренняя часть API).
+private func applyRelief(
+    body: Manifold<Vec3>,
+    footprint: CrossSection<Vec2>,
+    thicknessMM: Double,
+    relief: ReliefSpec
+) throws -> Manifold<Vec3> {
+    guard relief.depthMM >= 0 else {
+        throw GeometryError.invalidParameters("Глубина рельефа не может быть отрицательной")
+    }
+    guard relief.softnessMM >= 0 else {
+        throw GeometryError.invalidParameters("Смягчение рельефа не может быть отрицательным")
+    }
+
+    // Нулевая глубина — тело не меняется.
+    guard relief.depthMM > 0 else {
+        return body
+    }
+
+    let depth = relief.depthMM
+    let stepCount = max(1, reliefSteps)
+    let step = depth / Double(stepCount)
+
+    // Колонка намеренно выше тела: совпадающих плоскостей не возникает.
+    let columnHeight = thicknessMM + depth + 10
+
+    func prism(_ section: CrossSection<Vec2>) -> Manifold<Vec3> {
+        section.extrude(height: columnHeight).translate(Vec3(x: 0, y: 0, z: -1))
+    }
+
+    func eroded(_ amount: Double) -> CrossSection<Vec2> {
+        guard amount > 0.01 else { return footprint }
+        return footprint.offset(amount: -amount)
+    }
+
+    switch relief.mode {
+    case .emboss:
+        // Ступени поднимаются над поверхностью буквы: каждая ступень —
+        // полоса между двумя сдвинутыми копиями тела.
+        var reliefSolid: Manifold<Vec3>?
+        var lowerShift = 0.0
+        for index in 1...stepCount {
+            let upperShift = step * Double(index)
+            let band = body
+                .translate(Vec3(x: 0, y: 0, z: upperShift))
+                .boolean(.difference, with: body.translate(Vec3(x: 0, y: 0, z: lowerShift)))
+            // Сужение следа: у вершины рельефа след полный, у основания
+            // сужен на softnessMM.
+            let inset = relief.softnessMM * (1 - upperShift / depth)
+            let piece = band.boolean(.intersection, with: prism(eroded(inset)))
+            reliefSolid = reliefSolid.map { $0.boolean(.union, with: piece) } ?? piece
+            lowerShift = upperShift
+        }
+        guard let reliefSolid else { return body }
+        return body.boolean(.union, with: reliefSolid)
+
+    case .deboss:
+        // Ступени вырезаются вглубь тела: полоса между двумя сдвинутыми
+        // вниз копиями тела.
+        var cut: Manifold<Vec3>?
+        var lowerShift = 0.0
+        for index in 1...stepCount {
+            let upperShift = step * Double(index)
+            let band = body
+                .translate(Vec3(x: 0, y: 0, z: -depth + upperShift))
+                .boolean(.difference, with: body.translate(Vec3(x: 0, y: 0, z: -depth + lowerShift)))
+            // Сужение следа: у поверхности след полный, в глубине сужен
+            // на softnessMM.
+            let inset = relief.softnessMM * upperShift / depth
+            let piece = band.boolean(.intersection, with: prism(eroded(inset)))
+            cut = cut.map { $0.boolean(.union, with: piece) } ?? piece
+            lowerShift = upperShift
+        }
+        guard let cut else { return body }
+        return body.boolean(.difference, with: cut)
+    }
+}
+
+/// Число ступеней, приближающих наклон боковых стенок рельефа.
+///
+/// Чем больше ступеней, тем мельче вертикальные уступы на боковой стенке
+/// (высота уступа — `depthMM / reliefSteps`), но и тем больше булевых
+/// операций при построении.
+private let reliefSteps = 8
+
+/// Прижимает нижнюю полосу к плоскости стола (см. `LetterBody.snapBottom`).
+private func snapBottom(_ vertices: [Vec3]) -> [Vec3] {
+    vertices.map { vertex in
+        guard vertex.z < bottomSnapMM else { return vertex }
+        return Vec3(x: vertex.x, y: vertex.y, z: 0)
+    }
+}
+
+/// Высота полосы, прижимаемой к плоскости стола, мм.
+private let bottomSnapMM = 0.01
+
+// MARK: - Преобразование сетки в Manifold
+
+/// Собирает Manifold из треугольной сетки.
+///
+/// Помечается `private` намеренно: внутренняя (не `private`) функция, в
+/// сигнатуре которой стоит generic-тип `Manifold<Vec3>` из C++-интеропа,
+/// заставляет компилятор Swift 6.4.2 подгружать SIL модуля Manifold3D и
+/// падает с «DESERIALIZATION FAILURE» при разборе `CrossSection.isEmpty`.
+private func manifold(from mesh: TriangleMesh) throws -> Manifold<Vec3> {
+    var triangles: [Triangle] = []
+    triangles.reserveCapacity(mesh.indices.count / 3)
+    for base in stride(from: 0, to: mesh.indices.count, by: 3) {
+        triangles.append(
+            Triangle(
+                Int(mesh.indices[base]),
+                Int(mesh.indices[base + 1]),
+                Int(mesh.indices[base + 2])
+            )
+        )
+    }
+
+    let meshGL = MeshGL(vertices: mesh.vertices, triangles: triangles)
+    do {
+        return try Manifold(meshGL)
+    } catch {
+        throw GeometryError.notManifold
+    }
+}
