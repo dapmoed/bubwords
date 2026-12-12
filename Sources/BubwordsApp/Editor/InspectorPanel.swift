@@ -27,6 +27,10 @@ struct InspectorPanel: View {
                 }
             }
 
+            Section("Орнамент") {
+                ornamentSection
+            }
+
             Section("Печать") {
                 LabeledContent("Стол", value: "256 × 256 мм")
                 if let error = model.lastError {
@@ -45,6 +49,90 @@ struct InspectorPanel: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - Орнамент
+
+    /// Параметры орнамента выбранной буквы.
+    @ViewBuilder
+    private var ornamentSection: some View {
+        if let index = model.selectedLetterIndex {
+            let identifier = model.project.ornamentIDs[index]
+            let placement = model.placement(for: index)
+
+            LabeledContent("Буква", value: letterTitle(index))
+
+            if let identifier, let placement {
+                LabeledContent("Орнамент", value: ornamentName(identifier))
+
+                LabeledContent("Размер") {
+                    slider(value: sizeBinding(index: index), range: sizeRange(index: index), step: 0.5)
+                }
+                LabeledContent("Поворот") {
+                    slider(value: rotationBinding(index: index), range: 0...360, step: 1)
+                }
+                Toggle("Зеркалить", isOn: mirrorBinding(index: index))
+
+                Button("Убрать орнамент") {
+                    model.removeOrnament(letterIndex: index)
+                }
+            } else {
+                Text("Орнамент не назначен.")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Выберите букву, чтобы настроить орнамент.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Символ буквы по её индексу в исходном тексте.
+    private func letterTitle(_ index: Int) -> String {
+        let characters = Array(model.project.text)
+        guard characters.indices.contains(index) else { return "—" }
+        return String(characters[index])
+    }
+
+    /// Название орнамента по идентификатору.
+    private func ornamentName(_ identifier: String) -> String {
+        model.ornamentLibrary.item(id: identifier)?.name ?? identifier
+    }
+
+    /// Допустимый диапазон размера орнамента, мм.
+    private func sizeRange(index: Int) -> ClosedRange<Double> {
+        let height = model.letterHeight(for: index)
+        guard height > 0 else { return 1...100 }
+        return (height * OrnamentPlacementLimits.minSizeRatio)...(height * OrnamentPlacementLimits.maxSizeRatio)
+    }
+
+    /// Связь размера орнамента.
+    private func sizeBinding(index: Int) -> Binding<Double> {
+        Binding(
+            get: { model.placement(for: index)?.sizeMM ?? 0 },
+            set: { value in model.resizeOrnament(letterIndex: index, to: value) }
+        )
+    }
+
+    /// Связь поворота орнамента.
+    private func rotationBinding(index: Int) -> Binding<Double> {
+        Binding(
+            get: { model.placement(for: index)?.rotationDegrees ?? 0 },
+            set: { value in
+                let current = model.placement(for: index)?.rotationDegrees ?? 0
+                model.rotateOrnament(letterIndex: index, by: value - current)
+            }
+        )
+    }
+
+    /// Связь зеркала орнамента.
+    private func mirrorBinding(index: Int) -> Binding<Bool> {
+        Binding(
+            get: { model.placement(for: index)?.mirrored ?? false },
+            set: { value in
+                guard value != (model.placement(for: index)?.mirrored ?? false) else { return }
+                model.mirrorOrnament(letterIndex: index)
+            }
+        )
     }
 
     // MARK: - Связи

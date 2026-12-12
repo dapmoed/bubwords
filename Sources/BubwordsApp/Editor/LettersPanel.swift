@@ -44,7 +44,7 @@ struct LettersPanel: View {
                 .frame(width: 26, alignment: .leading)
 
             if let identifier = model.project.ornamentIDs[letter.index] {
-                OrnamentThumbnail(shape: shape(for: identifier))
+                OrnamentThumbnail(shape: model.ornamentShape(for: letter.index))
                     .frame(width: 26, height: 26)
                     .help(name(for: identifier))
                 Text(name(for: identifier))
@@ -82,6 +82,15 @@ struct LettersPanel: View {
             .frame(width: 22)
         }
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.selectedLetterIndex = letter.index
+        }
+        .listRowBackground(
+            model.selectedLetterIndex == letter.index
+                ? Color.accentColor.opacity(0.18)
+                : Color.clear
+        )
     }
 
     // MARK: - Данные
@@ -93,11 +102,6 @@ struct LettersPanel: View {
             .map { LetterRow(index: $0.offset, character: $0.element) }
     }
 
-    /// Форма орнамента по идентификатору.
-    private func shape(for identifier: String) -> OrnamentShape? {
-        try? model.ornamentLibrary.shape(id: identifier)
-    }
-
     /// Название орнамента.
     private func name(for identifier: String) -> String {
         model.ornamentLibrary.item(id: identifier)?.name ?? identifier
@@ -105,32 +109,17 @@ struct LettersPanel: View {
 
     /// Название категории орнаментов.
     private func categoryTitle(_ category: OrnamentCategory) -> String {
-        switch category {
-        case .animals: return "Животные"
-        case .plants: return "Растения"
-        case .space: return "Космос"
-        case .transport: return "Транспорт"
-        case .food: return "Еда"
-        case .sport: return "Спорт"
-        case .symbols: return "Символы"
-        case .patterns: return "Узоры"
-        }
+        OrnamentBrowser.categoryTitle(category)
     }
 
     /// Назначает орнамент букве.
     private func assign(_ identifier: String, to index: Int) {
-        model.update { project in
-            project.ornamentIDs[index] = identifier
-            project.ornaments.removeValue(forKey: index)
-        }
+        model.setOrnament(letterIndex: index, id: identifier)
     }
 
     /// Убирает орнамент с буквы.
     private func remove(_ index: Int) {
-        model.update { project in
-            project.ornamentIDs.removeValue(forKey: index)
-            project.ornaments.removeValue(forKey: index)
-        }
+        model.removeOrnament(letterIndex: index)
     }
 
     /// Буква слова с её индексом в исходном тексте.
@@ -164,16 +153,17 @@ struct OrnamentThumbnail: View {
                 )
             }
 
+            // Дырки орнамента (например, у кольца) вырезаются правилом
+            // нечётности, поэтому контуры собираются в один путь.
+            var path = Path()
             for contour in shape.contours where contour.count >= 2 {
-                var path = Path()
                 path.move(to: point(contour[0]))
                 for vertex in contour.dropFirst() {
                     path.addLine(to: point(vertex))
                 }
                 path.closeSubpath()
-                context.fill(path, with: .color(Color.orange))
             }
-        }
+            context.fill(path, with: .color(Color.orange), style: FillStyle(eoFill: true))        }
         .background(Color.primary.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 4))
     }

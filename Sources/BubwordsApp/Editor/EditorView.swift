@@ -3,6 +3,24 @@ import AppKit
 import UniformTypeIdentifiers
 import BubwordsCore
 
+/// Что показывается в центре редактора.
+enum CenterMode: String, CaseIterable, Identifiable {
+    /// Трёхмерное превью собранного тела.
+    case preview3D
+    /// Вид сверху: расстановка орнаментов.
+    case top
+
+    var id: String { rawValue }
+
+    /// Название режима для интерфейса.
+    var title: String {
+        switch self {
+        case .preview3D: return "Превью 3D"
+        case .top: return "Расстановка"
+        }
+    }
+}
+
 /// Основной экран редактора: слева слово и буквы, в центре превью,
 /// справа параметры рельефа, внизу — экспорт и предупреждения.
 struct EditorView: View {
@@ -16,6 +34,9 @@ struct EditorView: View {
     /// Формат экспорта.
     @State private var exportFormat: ExportFormat = .stl
 
+    /// Что показывать в центре: трёхмерное превью или расстановка сверху.
+    @State private var centerMode: CenterMode = .preview3D
+
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
@@ -28,7 +49,7 @@ struct EditorView: View {
         } detail: {
             HSplitView {
                 VStack(spacing: 0) {
-                    Preview3DView(mesh: model.preview, topDown: topDown)
+                    center
                         .frame(minWidth: 420, minHeight: 320)
                     Divider()
                     bottomBar
@@ -37,8 +58,14 @@ struct EditorView: View {
 
                 Divider()
 
-                InspectorPanel(model: model)
-                    .frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
+                VSplitView {
+                    InspectorPanel(model: model)
+                        .frame(minHeight: 260)
+
+                    OrnamentBrowser(model: model)
+                        .frame(minWidth: 250, idealWidth: 280, maxWidth: 360, minHeight: 200)
+                }
+                .frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
             }
         }
         .navigationTitle("Bubwords")
@@ -50,6 +77,7 @@ struct EditorView: View {
                     Label(topDown ? "Вид 3D" : "Сверху", systemImage: topDown ? "cube" : "square.grid.3x3")
                 }
                 .help("Переключить вид превью")
+                .disabled(centerMode != .preview3D)
 
                 Button {
                     rebuild()
@@ -57,6 +85,36 @@ struct EditorView: View {
                     Label("Пересобрать", systemImage: "arrow.clockwise")
                 }
                 .help("Пересобрать превью")
+            }
+        }
+    }
+
+    // MARK: - Центр
+
+    /// Переключатель вида в центре экрана.
+    private var centerSwitcher: some View {
+        Picker("Вид", selection: $centerMode) {
+            ForEach(CenterMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 220)
+    }
+
+    /// Центр экрана: превью или вид сверху с расстановкой орнаментов.
+    @ViewBuilder
+    private var center: some View {
+        VStack(spacing: 0) {
+            centerSwitcher
+                .padding(6)
+
+            switch centerMode {
+            case .preview3D:
+                Preview3DView(mesh: model.preview, topDown: topDown)
+            case .top:
+                TopPlacementView(model: model)
             }
         }
     }
